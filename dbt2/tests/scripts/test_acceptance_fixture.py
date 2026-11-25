@@ -30,9 +30,15 @@ def test_acceptance_project_has_core_materializations():
     assert contracted["config"]["contract"]["enforced"] is True
 
     sources = yaml.safe_load((ACCEPTANCE / "models" / "sources.yml").read_text(encoding="utf-8"))
-    source_table = sources["sources"][0]["tables"][0]
-    assert source_table["config"]["loaded_at_query"] == "select current_timestamp()"
-    assert source_table["config"]["freshness"]["warn_after"]["period"] == "day"
+    source_tables = {table["name"]: table for table in sources["sources"][0]["tables"]}
+    assert source_tables["orders_seed"]["config"]["loaded_at_query"] == "select current_timestamp()"
+    field_source = source_tables["orders_seed_by_field"]
+    assert field_source["identifier"] == "orders_seed"
+    assert field_source["config"]["loaded_at_field"] == "cast(order_date as datetime)"
+    assert field_source["config"]["freshness"]["filter"] == "id <= 2"
+    metadata_source = source_tables["orders_seed_by_metadata"]
+    assert metadata_source["identifier"] == "orders_seed"
+    assert metadata_source["config"].keys() == {"freshness"}
 
 
 def test_seed_fixture_covers_null_and_escaped_strings():

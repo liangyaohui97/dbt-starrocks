@@ -105,8 +105,28 @@ run_dbt seed --full-refresh
 run_dbt run
 run_dbt test
 run_dbt source freshness
+"${PYTHON:-python3}" - "$TMP_DIR/target/sources.json" <<'PY'
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+with Path(sys.argv[1]).open(encoding="utf-8") as source_file:
+    results = {
+        item["unique_id"].rsplit(".", 1)[-1]: item
+        for item in json.load(source_file)["results"]
+    }
+assert set(results) == {"orders_seed", "orders_seed_by_field", "orders_seed_by_metadata"}, results
+assert all(item["status"] == "Pass" for item in results.values()), results
+assert results["orders_seed_by_field"]["max_loaded_at"] == "2026-01-02T00:00:00Z"
+metadata = results["orders_seed_by_metadata"]
+observed = datetime.fromisoformat(metadata["snapshotted_at"].replace("Z", "+00:00"))
+loaded = datetime.fromisoformat(metadata["max_loaded_at"].replace("Z", "+00:00"))
+assert timedelta(seconds=-5) <= observed - loaded < timedelta(days=1), metadata
+print("Verified query, filtered field, and warehouse metadata freshness.")
+PY
 run_dbt snapshot
-# A second snapshot exercises the UPDATE/INSERT merge path on an existing target.
+# A second snapshot exercises the PRIMARY KEY upsert path on an existing target.
 run_dbt snapshot
 # A second run exercises relation discovery and the existing incremental target.
 run_dbt run --select orders_incremental

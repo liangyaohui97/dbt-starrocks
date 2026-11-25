@@ -170,7 +170,7 @@
 +{% macro starrocks__get_catalog_for_filter(information_schema, where_clause) -%}
 +  {%- set catalog = starrocks__external_catalog(information_schema.database) -%}
 +  {%- set schema_name = starrocks__information_schema(catalog) -%}
-+  {%- set database_value = ("'" ~ catalog ~ "'") if catalog is not none else 'null' -%}
++  {%- set database_value = ("'" ~ catalog ~ "'") if catalog is not none else "''" -%}
 +  {%- set query -%}
 +    with tables as (
 +      select
@@ -182,7 +182,8 @@
 +          when table_type = 'VIEW' then 'view'
 +          else table_type
 +        end as table_type,
-+        null as table_owner
++        table_comment,
++        cast('' as varchar) as table_owner
 +      from {{ schema_name }}.tables
 +      {{ where_clause }}
 +    ),
@@ -191,11 +192,10 @@
 +        {{ database_value }} as "table_database",
 +        table_schema as "table_schema",
 +        table_name as "table_name",
-+        null as table_comment,
 +        column_name as "column_name",
-+        ordinal_position as "column_index",
++        cast(ordinal_position as bigint) as "column_index",
 +        data_type as "column_type",
-+        null as column_comment
++        column_comment
 +      from {{ schema_name }}.columns
 +      {{ where_clause }}
 +    )
@@ -204,7 +204,7 @@
 +        columns.table_schema,
 +        columns.table_name,
 +        tables.table_type,
-+        columns.table_comment,
++        tables.table_comment,
 +        tables.table_owner,
 +        columns.column_name,
 +        columns.column_index,
@@ -549,7 +549,7 @@
 +{%- endmacro %}
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/get_custom_name/get_custom_database.sql
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,21 @@
 +/*
 + * Copyright 2021-present StarRocks, Inc. All rights reserved.
 + *
@@ -566,9 +566,10 @@
 + * limitations under the License.
 + */
 +
-+-- funcsign: (optional[string], optional[model]) -> optional[string]
++-- funcsign: (optional[string], optional[node]) -> optional[string]
 +{% macro starrocks__generate_database_name(custom_database_name=none, node=none) -%}
-+  {% do return(None) %}
++  {% set catalog = node.config.get('catalog') if node is not none and node.config is defined else none %}
++  {{ return(starrocks__external_catalog(catalog or target.catalog)) }}
 +{%- endmacro %}
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental.sql

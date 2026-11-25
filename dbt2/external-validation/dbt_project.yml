@@ -1,0 +1,10 @@
+name: starrocks_dbt2_iceberg
+version: 1.0.0
+config-version: 2
+profile: starrocks_dbt2_iceberg
+model-paths: [models]
+test-paths: [tests]
+quoting:
+  database: true
+  schema: true
+  identifier: true

@@ -12,3 +12,19 @@ sources:
             warn_after:
               count: 1
               period: day
+      - name: orders_seed_by_field
+        identifier: orders_seed
+        config:
+          loaded_at_field: "cast(order_date as datetime)"
+          freshness:
+            filter: "id <= 2"
+            warn_after:
+              count: 10000
+              period: day
+      - name: orders_seed_by_metadata
+        identifier: orders_seed
+        config:
+          freshness:
+            warn_after:
+              count: 1
+              period: day

@@ -5,9 +5,9 @@
 - Base tag: `v2.0.11`
 - Base commit: `32b858a762d6d41c4b254f837fc926587a14c8a2`
 - Rust patch: `dbt2/patches/dbt-core-2.0.11.patch`
-- Rust patch SHA-256: `1afb22ee3150c8ae399c40dcd8929bcb2fe4dd137742dad3a5d476805059a0b9`
+- Rust patch SHA-256: `f1d0d2b6bd541cae122473a401024d814aa23537cdc4654193ad3dfcbaffbb56`
 - Patch order: `dbt2/patches/series.txt` -> Rust patch, then `dbt-starrocks-macros.patch`
-- Embedded macro package: 23 files, aggregate SHA-256 `c8cb637f0c9513754355e688be70bab05572db8108eb5f7fac159279b22f4966`
+- Embedded macro package: 23 files. Macro patch SHA-256: `96b9a8dceaa56c7e40aa3df8eda578e6309c8f98e21694fe9140f2dcbe974123`
 - The Rust patch deliberately excludes `crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/**`; those files are owned solely by the macro patch.
 
 ## Implemented native surface
@@ -71,23 +71,33 @@ Exact baseline-failing tests:
 
 - MySQL ADBC 0.8.0 cannot execute binds against StarRocks 4.1.8 (server error 1295, prepared-statement protocol unsupported). The macro package therefore uses a literal seed loader, which passed the end-to-end seed acceptance run.
 - Raw Arrow query schemas represent LARGEINT/JSON/ARRAY/STRUCT/MAP as string with `sql.database_type_name=CHAR`, so raw query-schema fidelity for those types is not claimed. Relation metadata uses the DESC/information_schema macro path.
-- `freshness_inner` is staged for loaded_at_field-only sources. Acceptance sources using `loaded_at_query` are handled by dbt-freshness outside this metadata adapter.
-- Async `SUBMIT TASK` execution/cancellation is not ported.
+- Metadata freshness uses `information_schema.tables.UPDATE_TIME` for tables and the observation time for logical views. StarRocks 4.1.8 returns NULL update times for the tested Iceberg tables, so configure a `loaded_at_field` or `loaded_at_query` for those sources.
+- Native async execution remains unimplemented. The follow-up documents a live SQL cancellation probe and the dbt integration boundary below.
 - Interactive `dbt init` profile setup is not implemented; profiles.yml must be created manually.
-- The target schema must exist before the first connection; the v1 unknown-database retry/auto-create path is not yet ported. The acceptance runner can pre-create it with PyMySQL.
-- Incremental `incremental_predicates`/`predicates` are explicitly rejected by the final macro package for append/merge/default/insert_overwrite/dynamic_overwrite (microbatch inherits the rejection). Live external-catalog DDL remains unvalidated.
+- Creating a missing namespace requires CREATE DATABASE permission on the target catalog. Users with a pre-created schema can connect with their existing permissions.
+- Incremental `incremental_predicates`/`predicates` are explicitly rejected by the final macro package for append/merge/default/insert_overwrite/dynamic_overwrite (microbatch inherits the rejection).
 
 ## Acceptance result
 
-The final debug CLI passed the complete acceptance suite against StarRocks 4.1.8: `dbt debug`, seed, table/view/incremental models, data tests, `loaded_at_query` source freshness, two consecutive snapshots, a second incremental run, `dbt build`, and `dbt docs generate`. Repeated snapshots use a `dbt_scd_id` PRIMARY KEY table and INSERT upserts; staging uses plain CTAS so target key configuration is not inherited. Full details are in `dbt2/acceptance/RESULTS.md`.
+The initial debug CLI passed the complete acceptance suite against StarRocks 4.1.8: `dbt debug`, seed, table/view/incremental models, data tests, `loaded_at_query` source freshness, two consecutive snapshots, a second incremental run, `dbt build`, and `dbt docs generate`. Repeated snapshots use a `dbt_scd_id` PRIMARY KEY table and INSERT upserts; staging uses plain CTAS so target key configuration is not inherited. Full details are in `dbt2/acceptance/RESULTS.md`.
 
 Acceptance also established:
 
 - dbt v2 requires the experimental adapter opt-in.
 - `adbc_driver_mysql` must be installed where the dbt executable can load it; the acceptance runner places it in a sibling `lib/` directory.
 - The acceptance timeout bug (`1s` becoming `1ss`) is fixed and covered by regression tests.
-- The target StarRocks schema must preexist; the acceptance runner now supports PyMySQL bootstrap.
+- ADBC initializes the database by pinging the requested catalog and schema. On a recognized unknown-database error, it opens `default_catalog.information_schema`, creates the quoted target schema with `IF NOT EXISTS`, and retries the original connection once using the same auth and TLS options.
 
-## Release binary
+## Initial release build (before the schema and catalog follow-up)
 
 Final CLI build succeeded with `cargo build --release -p dbt-sa-cli` after forcing `dbt-loader` recompilation for the confirmed final embedded macros (log: `/tmp/starrocks-cli-release-confirmed-final.log`). Binary: `/tmp/dbt-core-2.0.11/target/release/dbt` (149 MiB, timestamp 2026-11-25 21:10); `--version` reports `dbt-oss 2.0.11`; SHA-256 is `f18cf8acc3af2a2d04181676b8541e8483ff8ba4a7d2f1863d13caeeeba97071`. Full end-to-end acceptance passed on both the matching debug CLI and the final release CLI, including two consecutive snapshots.
+
+## Schema, freshness and Iceberg follow-up
+
+The follow-up passed `cargo fmt --all -- --check`, `cargo check -p dbt-main` and all 16 focused Rust tests. The updated patches produced a debug CLI that passed native schema bootstrap and query-, field-, and metadata-based freshness in the internal acceptance project. The separate Iceberg REST project passed on a missing dotted namespace, including CTAS, incremental append, external view rerun, data tests and catalog JSON. External relation lookup uses the DDL result header because StarRocks reports Iceberg views as `BASE TABLE` in information schema. [Acceptance results](<dbt2/acceptance/RESULTS.md>) · [Iceberg fixture](<dbt2/external-validation/README.md>)
+
+## Native task execution feasibility
+
+On StarRocks 4.1.8 with MySQL ADBC 0.8.0, a literal `SUBMIT TASK` submitted a CTAS containing `sleep(15)`. A separate ADBC connection observed `RUNNING` in `information_schema.task_runs`, issued `DROP TASK`, and observed `FAILED` with `killed by DROP TASK or manual cancel`. Replacing the ADBC driver is therefore unnecessary for the task-specific SQL path. Ordinary in-flight statement cancellation still depends on the driver or a separate server-side cancellation implementation.
+
+An opt-in implementation can wrap eligible non-fetch model DDL/DML at the native adapter's `AdbcEngine::execute_with_options` boundary, keeping metadata, fetches, and internal polling on the ordinary execution path. Carry the session's catalog and namespace, use a unique task name, and correlate the server's returned task name with the matching run. Poll with a deadline and the cancellation token. Treat a temporarily missing run as outstanding, report terminal server failures, and keep uncertain submissions out of the normal retry loop to avoid duplicate writes. On interruption, use a separate connection and a cleanup token to drop the task and confirm its terminal state. CLI integration needs live success, failure, timeout, and Ctrl-C coverage before exposing the feature.

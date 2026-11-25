@@ -97,12 +97,12 @@ A live acceptance run must cover at least `dbt debug`, `dbt seed`, table/view mo
 - OIDC/`openid_token_file` and non-native MySQL auth plugins are rejected explicitly rather than silently downgraded to password auth.
 - The MySQL ADBC driver does not support prepared statements on StarRocks 4.1.8, so seeds use escaped literal batches and refuse `NO_BACKSLASH_ESCAPES`.
 - Multi-result statements are not supported; each dbt statement must return one result set.
-- `loaded_at_query` freshness is supported through dbt-freshness; metadata freshness for `loaded_at_field`-only sources is staged.
+- Source freshness supports `loaded_at_field` (including a filter), `loaded_at_query`, and warehouse `UPDATE_TIME` when dbt reads freshness from metadata. Configure an explicit field or query for Iceberg tables whose catalog returns NULL update times.
 - `incremental_predicates`/`predicates` are rejected for append, merge, default, insert_overwrite, and dynamic_overwrite rather than silently ignored.
 - Complex types use the driver text representation, and `LARGEINT` requires an explicit conversion policy.
 - Driver cancellation is ineffective: `adbc_cancel()` returns immediately while long queries continue. Interrupt-driven cancellation is therefore not supported in this slice.
-- The target schema must exist before the first connection. The v1 unknown-database retry/auto-create path is not yet ported; use `STARROCKS_PRECREATE_SCHEMA=1` in the acceptance runner or create the schema manually.
-- Production PKI, external catalogs, and the full StarRocks version matrix still require dedicated validation.
+- The first connection creates a missing target schema after a server-reported unknown-database error. The profile user needs permission to create the schema, or you can provision it before running dbt.
+- Live Iceberg REST coverage includes table, view, incremental append and catalog generation in dotted namespaces. Other external catalog types, production PKI and the full StarRocks version matrix require dedicated validation. [Iceberg acceptance](<dbt2/external-validation/README.md>)
 
 ### Black-box acceptance fixture
 
@@ -116,12 +116,10 @@ STARROCKS_HOST=localhost \
 STARROCKS_PORT=9030 \
 STARROCKS_USERNAME=root \
 STARROCKS_ACCEPTANCE_PASSWORD="" \
-STARROCKS_PRECREATE_SCHEMA=1 \
-PYTHON=/path/to/python-with-pymysql \
   dbt2/scripts/run_acceptance.sh ../dbt-core-v2/target/release/dbt
 ```
 
-The runner creates a unique schema and does not drop it automatically. Set `KEEP_ACCEPTANCE_ARTIFACTS=1` to retain manifests, catalog output, and logs for review.
+The runner selects a unique schema and lets the adapter create it on first connection. The schema is left in place. Set `KEEP_ACCEPTANCE_ARTIFACTS=1` to retain manifests, catalog output, and logs for review.
 
 ## Upstream contribution
 

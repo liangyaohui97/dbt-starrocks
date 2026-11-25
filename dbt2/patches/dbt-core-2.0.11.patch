@@ -766,7 +766,7 @@ index b6c0a54..f13dae7 100644
 +    }
  }
 diff --git a/crates/dbt-adapter/src/metadata/get_relation.rs b/crates/dbt-adapter/src/metadata/get_relation.rs
-index 806fc1d..054a774 100644
+index 806fc1d..5937da1 100644
 --- a/crates/dbt-adapter/src/metadata/get_relation.rs
 +++ b/crates/dbt-adapter/src/metadata/get_relation.rs
 @@ -78,6 +78,9 @@ pub fn get_relation(
@@ -779,7 +779,7 @@ index 806fc1d..054a774 100644
          AdapterType::Exasol => exasol_get_relation(
              adapter, state, ctx, conn, database, schema, identifier, token,
          ),
-@@ -90,6 +93,55 @@ pub fn get_relation(
+@@ -90,6 +93,80 @@ pub fn get_relation(
      }
  }
  
@@ -798,23 +798,48 @@ index 806fc1d..054a774 100644
 +    let schema_lit = lit.format_str(schema);
 +    let identifier_lit = lit.format_str(identifier);
 +    let internal = database.is_empty() || database == "default_catalog";
-+    let prefix = if internal {
-+        String::new()
++    let catalog = if internal {
++        "default_catalog"
 +    } else {
-+        format!("`{}`.", database.replace('`', "``"))
++        database
 +    };
-+    let sql = format!(
-+        "select table_type from {prefix}information_schema.tables where table_schema = {schema_lit} and table_name = {identifier_lit} union all select 'MATERIALIZED VIEW' from {prefix}information_schema.materialized_views where table_schema = {schema_lit} and table_name = {identifier_lit} limit 1"
-+    );
++    let catalog = catalog.replace('`', "``");
++    let predicate = format!("table_schema = {schema_lit} and table_name = {identifier_lit}");
++    let mut sql =
++        format!("select table_type from `{catalog}`.information_schema.tables where {predicate}");
++    if internal {
++        sql.push_str(&format!(
++            " union all select 'MATERIALIZED VIEW' from default_catalog.information_schema.materialized_views where {predicate}"
++        ));
++    }
++    sql.push_str(" limit 1");
 +    let batch = adapter
 +        .engine()
-+        .execute(Some(state), conn, ctx, &sql, token)?;
++        .execute(Some(state), conn, ctx, &sql, token.clone())?;
 +    if batch.num_rows() == 0 {
 +        return Ok(None);
 +    }
 +    let types = batch.column_values::<StringArray>("table_type")?;
-+    let relation_type =
++    let mut relation_type =
 +        RelationType::from_adapter_type(adapter.adapter_type(), &types.value(0).to_uppercase());
++    if !internal && relation_type == RelationType::Table {
++        // Iceberg views appear as BASE TABLE in both INFORMATION_SCHEMA and SHOW FULL TABLES.
++        // SHOW CREATE distinguishes them by its result schema.
++        let schema = schema.replace('`', "``");
++        let identifier = identifier.replace('`', "``");
++        let show = format!("show create table `{catalog}`.`{schema}`.`{identifier}`");
++        let ddl = adapter
++            .engine()
++            .execute(Some(state), conn, ctx, &show, token)?;
++        if ddl
++            .schema()
++            .fields()
++            .iter()
++            .any(|field| field.name().eq_ignore_ascii_case("create view"))
++        {
++            relation_type = RelationType::View;
++        }
++    }
 +    let database = if internal {
 +        String::new()
 +    } else {
@@ -852,10 +877,10 @@ index e26149e..f35bfe6 100644
  // Re-export `metadata_adapter` symbols
 diff --git a/crates/dbt-adapter/src/metadata/starrocks.rs b/crates/dbt-adapter/src/metadata/starrocks.rs
 new file mode 100644
-index 0000000..8cb8b11
+index 0000000..c8b24d3
 --- /dev/null
 +++ b/crates/dbt-adapter/src/metadata/starrocks.rs
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,362 @@
 +pub mod capabilities;
 +
 +// StarRocks metadata adapter.
@@ -868,10 +893,8 @@ index 0000000..8cb8b11
 +// (`build_schemas_from_stats_sql` / `build_columns_from_get_columns` over the
 +// RecordBatch produced by `starrocks__get_catalog`). Relation-cache hydration is
 +// intentionally empty, so dbt falls back to the per-relation
-+// `list_relations_without_caching` / `get_relation` macros. Metadata-based
-+// loaded_at_query freshness is handled by dbt-freshness outside this metadata adapter;
-+// loaded_at_field-only metadata freshness is staged; `freshness_inner` stays unimplemented until the shared
-+// task graph handles the Source command.
++// `list_relations_without_caching` / `get_relation` macros. Freshness without
++// an explicit field or query uses the table's information_schema update time.
 +
 +use crate::AdapterEngine;
 +use crate::adapter::adapter_impl::AdapterImpl;
@@ -896,6 +919,28 @@ index 0000000..8cb8b11
 +use std::collections::{BTreeMap, HashMap};
 +use std::future;
 +use std::sync::Arc;
++
++fn freshness_sql(catalog: &str, schema: &str, table: &str) -> String {
++    use std::fmt::Write as _;
++
++    // Hex literals keep the predicates independent of NO_BACKSLASH_ESCAPES.
++    let text_literal = |value: &str| {
++        let mut literal = String::from("cast(x'");
++        for byte in value.bytes() {
++            write!(literal, "{byte:02x}").expect("writing to a String cannot fail");
++        }
++        literal.push_str("' as varchar)");
++        literal
++    };
++    let catalog = catalog.replace('`', "``");
++    let schema = text_literal(schema);
++    let table = text_literal(table);
++    format!(
++        "select table_type, cast(unix_timestamp(update_time) as bigint) as updated_at \
++         from `{catalog}`.information_schema.tables \
++         where table_schema = {schema} and table_name = {table}"
++    )
++}
 +
 +pub struct StarRocksMetadataAdapter {
 +    adapter: AdapterImpl,
@@ -1112,14 +1157,50 @@ index 0000000..8cb8b11
 +
 +    fn freshness_inner(
 +        &self,
-+        _relations: &[Arc<dyn BaseRelation>],
-+        _token: CancellationToken,
++        relations: &[Arc<dyn BaseRelation>],
++        token: CancellationToken,
 +    ) -> AsyncAdapterResult<'_, BTreeMap<String, MetadataFreshness>> {
-+        let err = AdapterError::new(
-+            AdapterErrorKind::NotSupported,
-+            "metadata-based source freshness is not yet implemented for the StarRocks adapter",
-+        );
-+        Box::pin(future::ready(Err(Cancellable::Error(err))))
++        let factory = Box::new(AdapterConnectionFactory::new(self.adapter.engine().clone()));
++        let adapter = self.adapter.clone();
++        let query_token = token.clone();
++        let map = move |conn: &mut dyn Connection, relation: &Arc<dyn BaseRelation>| {
++            let catalog = relation.database_as_resolved_str()?;
++            let catalog = if catalog.is_empty() {
++                "default_catalog"
++            } else {
++                &catalog
++            };
++            let sql = freshness_sql(
++                catalog,
++                &relation.schema_as_resolved_str()?,
++                &relation.identifier_as_resolved_str()?,
++            );
++            let ctx = QueryCtx::default().with_desc("Get table freshness");
++            let (_, table) = adapter.query(&ctx, conn, &sql, None, query_token.clone())?;
++            let batch = table.original_record_batch();
++            if batch.num_rows() == 0 {
++                return Ok(None);
++            }
++            if batch.column_values::<StringArray>("table_type")?.value(0) == "VIEW" {
++                // The freshness task supplies the observation time for logical views.
++                return MetadataFreshness::from_secs(0, true).map(Some);
++            }
++            let updated_at = batch.column_values::<Int64Array>("updated_at")?;
++            if updated_at.is_null(0) {
++                return Ok(None);
++            }
++            MetadataFreshness::from_secs(updated_at.value(0), false).map(Some)
++        };
++        let reduce = |acc: &mut BTreeMap<String, MetadataFreshness>,
++                      relation: Arc<dyn BaseRelation>,
++                      result: AdapterResult<Option<MetadataFreshness>>| {
++            if let Some(freshness) = result? {
++                acc.insert(relation.semantic_fqn(), freshness);
++            }
++            Ok(())
++        };
++        MapReduce::new(factory, Box::new(map), Box::new(reduce), None)
++            .run(Arc::new(relations.to_vec()), token)
 +    }
 +
 +    fn create_schemas_if_not_exists(
@@ -1144,6 +1225,22 @@ index 0000000..8cb8b11
 +        // `list_relations_without_caching` / `get_relation` macros.
 +        let future = async move { Ok(BTreeMap::new()) };
 +        Box::pin(future)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::freshness_sql;
++
++    #[test]
++    fn starrocks_freshness_qualifies_catalog_and_encodes_names() {
++        assert_eq!(
++            freshness_sql("ice`berg", "ns.child", "o'rders"),
++            "select table_type, cast(unix_timestamp(update_time) as bigint) as updated_at \
++             from `ice``berg`.information_schema.tables \
++             where table_schema = cast(x'6e732e6368696c64' as varchar) \
++             and table_name = cast(x'6f277264657273' as varchar)"
++        );
 +    }
 +}
 diff --git a/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
@@ -1689,7 +1786,7 @@ index 88bec26..2fa16df 100644
 +    }
  }
 diff --git a/crates/dbt-adbc/src/driver.rs b/crates/dbt-adbc/src/driver.rs
-index 11529d2..42fbc1a 100644
+index 11529d2..3d7e530 100644
 --- a/crates/dbt-adbc/src/driver.rs
 +++ b/crates/dbt-adbc/src/driver.rs
 @@ -83,6 +83,8 @@ pub enum Backend {
@@ -1726,6 +1823,127 @@ index 11529d2..42fbc1a 100644
              // Generic drivers can only be loaded from a file, so fallback to the System strategy.
              (CdnCache | SystemThenCdnCache | Remote, Generic { library_name, .. }) => {
                  System(Some(library_name.to_string()))
+@@ -554,6 +558,37 @@ be found."
+     }
+ }
+ 
++fn is_starrocks_unknown_database(error: &Error) -> bool {
++    // The MySQL ADBC driver preserves SQLSTATE but does not always set vendor_code.
++    matches!(crate::str_from_sqlstate(&error.sqlstate), "3F000" | "42000")
++        && (matches!(error.vendor_code, 5501 | 1049)
++            || error
++                .message
++                .contains("Error 5501 (3F000): Unknown database ")
++            || error
++                .message
++                .contains("Error 1049 (42000): Unknown database "))
++}
++
++fn starrocks_schema_bootstrap(uri: &str) -> Option<(String, String)> {
++    let mut uri = url::Url::parse(uri).ok()?;
++    let target = percent_encoding::percent_decode_str(uri.path().strip_prefix('/')?)
++        .decode_utf8()
++        .ok()?;
++    let (catalog, schema) = target.split_once('.')?;
++    if catalog.is_empty() || schema.is_empty() || schema.eq_ignore_ascii_case("information_schema")
++    {
++        return None;
++    }
++    let sql = format!(
++        "CREATE DATABASE IF NOT EXISTS `{}`.`{}`",
++        catalog.replace('`', "``"),
++        schema.replace('`', "``")
++    );
++    uri.set_path("/default_catalog.information_schema");
++    Some((uri.into(), sql))
++}
++
+ impl Driver for AdbcDriver {
+     fn new_database(&mut self) -> Result<Box<dyn Database>> {
+         let managed_database = self.driver.new_database()?;
+@@ -565,7 +600,36 @@ impl Driver for AdbcDriver {
+         &mut self,
+         opts: Vec<(OptionDatabase, OptionValue)>,
+     ) -> Result<Box<dyn Database>> {
+-        let managed_database = self.driver.new_database_with_opts(opts)?;
++        let managed_database = if self.backend == Backend::StarRocks {
++            match self.driver.new_database_with_opts(opts.clone()) {
++                Err(error) if is_starrocks_unknown_database(&error) => {
++                    use adbc_core::{Connection as _, Database as _, Statement as _};
++
++                    let mut bootstrap_opts = opts.clone();
++                    let Some((_, OptionValue::String(uri))) = bootstrap_opts
++                        .iter_mut()
++                        .rev()
++                        .find(|(key, _)| *key == OptionDatabase::Uri)
++                    else {
++                        return Err(error);
++                    };
++                    let Some((bootstrap_uri, create_schema_sql)) = starrocks_schema_bootstrap(uri)
++                    else {
++                        return Err(error);
++                    };
++                    *uri = bootstrap_uri;
++                    let bootstrap_database = self.driver.new_database_with_opts(bootstrap_opts)?;
++                    let mut connection = bootstrap_database.new_connection()?;
++                    let mut statement = connection.new_statement()?;
++                    statement.set_sql_query(&create_schema_sql)?;
++                    statement.execute_update()?;
++                    self.driver.new_database_with_opts(opts)?
++                }
++                result => result?,
++            }
++        } else {
++            self.driver.new_database_with_opts(opts)?
++        };
+         let database = AdbcDatabase::new(self.backend, managed_database);
+         Ok(Box::new(database))
+     }
+@@ -582,6 +646,44 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn starrocks_bootstraps_only_unknown_database_errors() {
++        let mut error = Error::with_message_and_status(
++            "[MySQL] failed to ping database: Error 5501 (3F000): Unknown database 'missing'",
++            Status::IO,
++        );
++        error.sqlstate = [b'3', b'F', b'0', b'0', b'0'].map(|byte| byte as _);
++        assert!(is_starrocks_unknown_database(&error));
++
++        error.message = "permission denied".into();
++        error.sqlstate = [b'4', b'2', b'0', b'0', b'0'].map(|byte| byte as _);
++        error.vendor_code = 1044;
++        assert!(!is_starrocks_unknown_database(&error));
++        error.vendor_code = 1049;
++        assert!(is_starrocks_unknown_database(&error));
++    }
++
++    #[test]
++    fn starrocks_bootstrap_preserves_connection_options_and_quotes_namespace() {
++        let (uri, sql) = starrocks_schema_bootstrap(
++            "mysql://host:9030/iceberg.ns.child%60namespace?tls=true&timeout=4s",
++        )
++        .unwrap();
++        assert_eq!(
++            uri,
++            "mysql://host:9030/default_catalog.information_schema?tls=true&timeout=4s"
++        );
++        assert_eq!(
++            sql,
++            "CREATE DATABASE IF NOT EXISTS `iceberg`.`ns.child``namespace`"
++        );
++        assert!(starrocks_schema_bootstrap("mysql://host:9030/default_catalog").is_none());
++        assert!(
++            starrocks_schema_bootstrap("mysql://host:9030/default_catalog.information_schema")
++                .is_none()
++        );
++    }
++
+     #[test]
+     fn backend_library_and_protocol_metadata_are_stable() {
+         let generic = Backend::Generic {
 diff --git a/crates/dbt-adbc/src/install.rs b/crates/dbt-adbc/src/install.rs
 index 40cab4b..9b73263 100644
 --- a/crates/dbt-adbc/src/install.rs

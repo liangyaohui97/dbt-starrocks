@@ -65,7 +65,7 @@
 {% macro starrocks__get_catalog_for_filter(information_schema, where_clause) -%}
   {%- set catalog = starrocks__external_catalog(information_schema.database) -%}
   {%- set schema_name = starrocks__information_schema(catalog) -%}
-  {%- set database_value = ("'" ~ catalog ~ "'") if catalog is not none else 'null' -%}
+  {%- set database_value = ("'" ~ catalog ~ "'") if catalog is not none else "''" -%}
   {%- set query -%}
     with tables as (
       select
@@ -77,7 +77,8 @@
           when table_type = 'VIEW' then 'view'
           else table_type
         end as table_type,
-        null as table_owner
+        table_comment,
+        cast('' as varchar) as table_owner
       from {{ schema_name }}.tables
       {{ where_clause }}
     ),
@@ -86,11 +87,10 @@
         {{ database_value }} as "table_database",
         table_schema as "table_schema",
         table_name as "table_name",
-        null as table_comment,
         column_name as "column_name",
-        ordinal_position as "column_index",
+        cast(ordinal_position as bigint) as "column_index",
         data_type as "column_type",
-        null as column_comment
+        column_comment
       from {{ schema_name }}.columns
       {{ where_clause }}
     )
@@ -99,7 +99,7 @@
         columns.table_schema,
         columns.table_name,
         tables.table_type,
-        columns.table_comment,
+        tables.table_comment,
         tables.table_owner,
         columns.column_name,
         columns.column_index,

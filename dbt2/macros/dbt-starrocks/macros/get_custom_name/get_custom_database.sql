@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
--- funcsign: (optional[string], optional[model]) -> optional[string]
+-- funcsign: (optional[string], optional[node]) -> optional[string]
 {% macro starrocks__generate_database_name(custom_database_name=none, node=none) -%}
-  {% do return(None) %}
+  {% set catalog = node.config.get('catalog') if node is not none and node.config is defined else none %}
+  {{ return(starrocks__external_catalog(catalog or target.catalog)) }}
 {%- endmacro %}

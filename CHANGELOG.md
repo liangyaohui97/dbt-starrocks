@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental native dbt Core 2.0 StarRocks adapter patch, including Rust ADBC integration, profile support, typed configs, metadata/type handling, and embedded Jinja macros; see [dbt2/README.md](<dbt2/README.md>)
 - Reproducible MySQL ADBC 0.8.0 × StarRocks 4.1.8 validation evidence and a non-bind literal seed loader, because the server rejects prepared statements with Error 1295
 - End-to-end native dbt 2.0 acceptance on StarRocks 4.1.8: debug, seed, table/view/incremental, tests, freshness, snapshot, build, and docs generation all pass
+- Native dbt 2.0 automatically creates a missing target schema after an unknown-database error and supports field-, query-, and metadata-based source freshness
+- Live Iceberg REST acceptance for table and view materializations, incremental append, and catalog metadata in a dotted namespace
 - Model contract enforcement: with `contract.enforced: true`, table, incremental and view builds fail when the model's columns or data types differ from the YAML definition
 - dbt's warnings for unsupported and unenforced constraints on contracted tables
 - `primary_key` constraints (column- or model-level) on contracted models automatically derive a `PRIMARY KEY` table type and key columns
