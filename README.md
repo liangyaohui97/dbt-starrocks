@@ -22,6 +22,15 @@ This plugin can be installed via pip:
 $ pip install dbt-starrocks
 ```
 
+### dbt version support
+
+| dbt version | Support | Artifact |
+|---|---|---|
+| dbt Core 1.9–1.12 | Supported | `pip install dbt-starrocks` |
+| dbt Core 2.x | Experimental native port; not available in stock dbt | [dbt2/README.md](<dbt2/README.md>) |
+
+dbt Core 2.0 is a Rust rewrite and does not load Python adapter plugins. The Python package therefore pins `dbt-core<2.0.0`; native 2.0 support is delivered as a patch against the dbt Rust monorepo and must be built into a dbt binary. The first native slice covers core SQL materializations and metadata; asynchronous `SUBMIT TASK`, OIDC, and production PKI validation remain separate workstreams.
+
 ## Supported features
 | StarRocks <= 2.5 | StarRocks 2.5 ~ 3.1 | StarRocks >= 3.1 | StarRocks >= 3.4 |              Feature              |
 |:----------------:|:-------------------:|:----------------:|:----------------:|:---------------------------------:|
@@ -459,10 +468,15 @@ Prepare env: install dev requirements and run StarRocks docker image
 pip install -r dev_requirements.txt
 docker run -p 9030:9030 starrocks/allin1-ubuntu:3.5-latest
 ```
-Run the following
+Run unit tests (no database required):
+```
+python3 -m pytest tests/unit dbt2/tests
+```
+Run the Python adapter integration suite against StarRocks:
 ```
 python3 -m pytest tests/functional
 ```
+For the experimental native dbt 2.0 build and acceptance run, see [dbt2/README.md](<dbt2/README.md>).
 consult [the project](https://github.com/dbt-labs/dbt-adapter-tests)
 
 ## Contributing

@@ -1,0 +1,2637 @@
+diff --git a/crates/dbt-adapter-core/src/config_aliases.rs b/crates/dbt-adapter-core/src/config_aliases.rs
+index fa565cf..ddad485 100644
+--- a/crates/dbt-adapter-core/src/config_aliases.rs
++++ b/crates/dbt-adapter-core/src/config_aliases.rs
+@@ -41,6 +41,7 @@ pub fn config_aliases(adapter_type: AdapterType) -> &'static [(&'static str, &'s
+         | AdapterType::Fabric
+         | AdapterType::ClickHouse
+         | AdapterType::Exasol
++        | AdapterType::StarRocks
+         | AdapterType::Athena
+         | AdapterType::Starburst
+         | AdapterType::Trino
+diff --git a/crates/dbt-adapter-core/src/lib.rs b/crates/dbt-adapter-core/src/lib.rs
+index 9046e6f..ba74d9d 100644
+--- a/crates/dbt-adapter-core/src/lib.rs
++++ b/crates/dbt-adapter-core/src/lib.rs
+@@ -71,6 +71,8 @@ pub enum AdapterType {
+     ClickHouse,
+     /// Exasol
+     Exasol,
++    /// StarRocks
++    StarRocks,
+     /// Athena
+     Athena,
+     /// Starburst
+@@ -134,7 +136,7 @@ pub fn quote_char(adapter_type: AdapterType) -> char {
+         Athena | Trino | Starburst => '"',
+         Datafusion => '"',
+         // https://clickhouse.com/docs/sql-reference/syntax#identifiers
+-        ClickHouse => '`',
++        ClickHouse | StarRocks => '`',
+         // Exasol is PostgreSQL-compatible, so it uses double quotes for identifiers.
+         Exasol => '"',
+         Dremio => todo!("Dremio"),
+@@ -187,6 +189,7 @@ mod tests {
+             ("dUckdb", AdapterType::DuckDB),
+             ("fAbric", AdapterType::Fabric),
+             ("cLickhouse", AdapterType::ClickHouse),
++            ("sTarrocks", AdapterType::StarRocks),
+             ("aThena", AdapterType::Athena),
+             ("sTarburst", AdapterType::Starburst),
+             ("tRino", AdapterType::Trino),
+diff --git a/crates/dbt-adapter-sql/src/ident.rs b/crates/dbt-adapter-sql/src/ident.rs
+index 4d38e9e..aa32ac4 100644
+--- a/crates/dbt-adapter-sql/src/ident.rs
++++ b/crates/dbt-adapter-sql/src/ident.rs
+@@ -121,7 +121,8 @@ pub fn max_identifier_length(adapter_type: AdapterType) -> Option<NonZero<usize>
+             Some(unsafe { NonZero::new_unchecked(127) })
+         }
+         Snowflake | Bigquery | Databricks | Spark | DuckDB | Salesforce | Fabric | ClickHouse
+-        | Exasol | Athena | Starburst | Trino | Datafusion | Dremio | Oracle | LakeCompute => None,
++        | Exasol | StarRocks | Athena | Starburst | Trino | Datafusion | Dremio | Oracle
++        | LakeCompute => None,
+     }
+ }
+ 
+@@ -139,7 +140,7 @@ pub fn max_identifier_length(adapter_type: AdapterType) -> Option<NonZero<usize>
+ pub const fn canonical_quote(backend: AdapterType) -> QuotingStyle {
+     use AdapterType::*;
+     match backend {
+-        Bigquery | Databricks | Spark | Athena => QuotingStyle::Backtick,
++        Bigquery | Databricks | Spark | Athena | StarRocks => QuotingStyle::Backtick,
+         ClickHouse | Exasol | Snowflake | Redshift | Postgres | Salesforce | DuckDB => {
+             QuotingStyle::Double
+         }
+@@ -177,7 +178,8 @@ pub fn is_valid_ident_char(c: char, backend: AdapterType) -> bool {
+             | Dremio
+             | Oracle
+             | LakeCompute
+-            | Exasol => c.is_alphanumeric() || c == '_',
++            | Exasol
++            | StarRocks => c.is_alphanumeric() || c == '_',
+     }
+ }
+ 
+diff --git a/crates/dbt-adapter-sql/src/statements.rs b/crates/dbt-adapter-sql/src/statements.rs
+index 2a47a7b..22c7013 100644
+--- a/crates/dbt-adapter-sql/src/statements.rs
++++ b/crates/dbt-adapter-sql/src/statements.rs
+@@ -76,6 +76,7 @@ pub fn is_update_statement(sql: &str, adapter_type: AdapterType) -> bool {
+         | AdapterType::DuckDB
+         | AdapterType::Fabric
+         | AdapterType::Exasol
++        | AdapterType::StarRocks
+         | AdapterType::Starburst
+         | AdapterType::Athena
+         | AdapterType::Trino
+diff --git a/crates/dbt-adapter-sql/src/types/mod.rs b/crates/dbt-adapter-sql/src/types/mod.rs
+index f808f66..1a2bb29 100644
+--- a/crates/dbt-adapter-sql/src/types/mod.rs
++++ b/crates/dbt-adapter-sql/src/types/mod.rs
+@@ -1900,6 +1900,7 @@ const REDSHIFT_KEYS: [&str; 2] = ["REDSHIFT:type", "type_text"];
+ const DUCKDB_KEYS: [&str; 2] = ["DUCKDB:type", "type_text"];
+ const CLICKHOUSE_KEYS: [&str; 2] = ["CLICKHOUSE:type", "type_text"];
+ const EXASOL_KEYS: [&str; 2] = ["EXASOL:type", "type_text"];
++const STARROCKS_KEYS: [&str; 1] = ["sql.database_type_name"];
+ const SPARK_KEYS: [&str; 2] = ["SPARK:type", "type_text"];
+ const SQLSERVER_KEYS: [&str; 2] = ["SQLSERVER:type", "type_text"];
+ const GENERIC_KEYS: [&str; 2] = ["SQL:type", "type_text"];
+@@ -1920,6 +1921,7 @@ fn metadata_type_candidate_keys(backend: AdapterType) -> &'static [&'static str]
+         AdapterType::ClickHouse => &CLICKHOUSE_KEYS,
+         AdapterType::Athena => &ATHENA_KEYS,
+         AdapterType::Exasol => &EXASOL_KEYS,
++        AdapterType::StarRocks => &STARROCKS_KEYS,
+         _ => &GENERIC_KEYS,
+     }
+ }
+diff --git a/crates/dbt-adapter/src/adapter/adapter_factory.rs b/crates/dbt-adapter/src/adapter/adapter_factory.rs
+index 0f0642e..783c20c 100644
+--- a/crates/dbt-adapter/src/adapter/adapter_factory.rs
++++ b/crates/dbt-adapter/src/adapter/adapter_factory.rs
+@@ -43,6 +43,7 @@ pub fn backend_of(adapter_type: AdapterType) -> Backend {
+         AdapterType::Fabric => Backend::SQLServer,
+         AdapterType::ClickHouse => Backend::ClickHouse,
+         AdapterType::Exasol => Backend::Exasol,
++        AdapterType::StarRocks => Backend::StarRocks,
+         AdapterType::Starburst => todo!("Starburst"),
+         AdapterType::Athena => Backend::Athena,
+         AdapterType::Trino => todo!("Trino"),
+diff --git a/crates/dbt-adapter/src/adapter/adapter_impl.rs b/crates/dbt-adapter/src/adapter/adapter_impl.rs
+index 6ae408f..38bc597 100644
+--- a/crates/dbt-adapter/src/adapter/adapter_impl.rs
++++ b/crates/dbt-adapter/src/adapter/adapter_impl.rs
+@@ -33,6 +33,7 @@ use crate::metadata::postgres::PostgresMetadataAdapter;
+ use crate::metadata::redshift::RedshiftMetadataAdapter;
+ use crate::metadata::salesforce::SalesforceMetadataAdapter;
+ use crate::metadata::snowflake::SnowflakeMetadataAdapter;
++use crate::metadata::starrocks::StarRocksMetadataAdapter;
+ use crate::metadata::{self, CatalogAndSchema, MetadataAdapter};
+ use crate::query_ctx::{node_id_from_state, query_ctx_from_state};
+ use crate::record_batch::{RecordBatchExt, RenamedColumn, StructArrayExt};
+@@ -406,6 +407,8 @@ impl AdapterImpl {
+                         Exasol => {
+                             Box::new(ExasolMetadataAdapter::new(engine)) as Box<dyn MetadataAdapter>
+                         }
++                        StarRocks => Box::new(StarRocksMetadataAdapter::new(engine))
++                            as Box<dyn MetadataAdapter>,
+                         Starburst => todo!("Starburst"),
+                         Athena => todo!("Athena"),
+                         Trino => todo!("Trino"),
+@@ -723,6 +726,16 @@ impl AdapterImpl {
+     /// SnowflakeAdapter https://github.com/dbt-labs/dbt-adapters/blob/0efd8d3d1081e1ab43e38797d5104f7b424a6284/dbt-snowflake/src/dbt/adapters/snowflake/impl.py#L502
+     /// DatabricksAdapter https://github.com/databricks/dbt-databricks/blob/2f11abb306a400cde32b27891b766bf41a11fb1f/dbt/adapters/databricks/impl.py#L808
+     pub fn valid_incremental_strategies(&self) -> &[DbtIncrementalStrategy] {
++        static STARROCKS: LazyLock<Vec<DbtIncrementalStrategy>> = LazyLock::new(|| {
++            vec![
++                Append,
++                Merge,
++                InsertOverwrite,
++                Custom("dynamic_overwrite".to_string()),
++                Microbatch,
++                Custom("default".to_string()),
++            ]
++        });
+         use DbtIncrementalStrategy::*;
+ 
+         match self.adapter_type() {
+@@ -742,6 +755,7 @@ impl AdapterImpl {
+             Salesforce => &[Append, Merge],
+             ClickHouse => &[Append, DeleteInsert, InsertOverwrite, Microbatch, Legacy],
+             Spark => &[Append, Merge, InsertOverwrite, Microbatch],
++            StarRocks => STARROCKS.as_slice(),
+             Exasol => &[Append, DeleteInsert, Merge, Microbatch],
+             Athena | Starburst | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("valid_incremental_strategies not implemented")
+@@ -1143,14 +1157,14 @@ impl AdapterImpl {
+             }
+             Replay(
+                 adapter_type @ (Postgres | Redshift | Salesforce | DuckDB | LakeCompute | Spark
+-                | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-                | Datafusion | Dremio | Oracle),
++                | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++                | Trino | Datafusion | Dremio | Oracle),
+                 _,
+             )
+             | Impl(
+                 adapter_type @ (Postgres | Redshift | Salesforce | DuckDB | LakeCompute | Spark
+-                | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-                | Datafusion | Dremio | Oracle),
++                | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++                | Trino | Datafusion | Dremio | Oracle),
+                 _,
+             ) => Err(AdapterError::new(
+                 AdapterErrorKind::Internal,
+@@ -1182,7 +1196,7 @@ impl AdapterImpl {
+             }
+             Snowflake | Databricks | Redshift | Spark | DuckDB | Postgres | Salesforce | Fabric
+             | ClickHouse | Exasol | Athena | Starburst | Trino | Datafusion | Dremio | Oracle
+-            | LakeCompute | Bigquery => {
++            | LakeCompute | StarRocks | Bigquery => {
+                 use crate::macro_exec::execute_macro_wrapper;
+                 use minijinja::value::{Kwargs, Value};
+ 
+@@ -1294,7 +1308,7 @@ impl AdapterImpl {
+                 Fabric => "schema",
+                 // https://github.com/ClickHouse/dbt-clickhouse/blob/main/dbt/include/clickhouse/macros/adapters.sql
+                 ClickHouse => "name",
+-                Exasol => "name",
++                Exasol | StarRocks => "name",
+                 Starburst => todo!("Starburst"),
+                 Athena => todo!("Athena"),
+                 Trino => todo!("Trino"),
+@@ -1603,8 +1617,8 @@ impl AdapterImpl {
+                 )])))
+             }
+             Postgres | Bigquery | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 let err = format!(
+                     "describe_dynamic_table is not supported by the {} adapter",
+                     adapter_type
+@@ -1670,8 +1684,8 @@ impl AdapterImpl {
+                 )])))
+             }
+             Postgres | Bigquery | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 let err = format!(
+                     "describe_interactive_table is not supported by the {} adapter",
+                     adapter_type
+@@ -2136,13 +2150,12 @@ impl AdapterImpl {
+             // have a get_columns_in_relation() macro, it will fail with a
+             // "macro does not exist" error
+             Athena | ClickHouse | Datafusion | Dremio | DuckDB | LakeCompute | Exasol | Fabric
+-            | Oracle | Postgres | Redshift | Salesforce | Snowflake | Spark | Starburst | Trino => {
+-                execute_macro(
+-                    state,
+-                    &[RelationObject::new(relation.to_owned()).into_value()],
+-                    "get_columns_in_relation",
+-                )
+-            }
++            | Oracle | Postgres | Redshift | Salesforce | Snowflake | Spark | Starburst | Trino
++            | StarRocks => execute_macro(
++                state,
++                &[RelationObject::new(relation.to_owned()).into_value()],
++                "get_columns_in_relation",
++            ),
+         };
+ 
+         macro_result
+@@ -2403,8 +2416,8 @@ impl AdapterImpl {
+             }
+             Impl(
+                 Snowflake | Databricks | Redshift | Salesforce | Postgres | Spark | DuckDB
+-                | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-                | Datafusion | Dremio | Oracle,
++                | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++                | Trino | Datafusion | Dremio | Oracle,
+                 _,
+             ) => {
+                 // downcast relation
+@@ -2454,7 +2467,8 @@ impl AdapterImpl {
+             }
+             Impl(
+                 Postgres | Bigquery | Databricks | Redshift | Spark | DuckDB | LakeCompute | Fabric
+-                | ClickHouse | Exasol | Starburst | Athena | Trino | Datafusion | Dremio | Oracle,
++                | ClickHouse | Exasol | StarRocks | Starburst | Athena | Trino | Datafusion
++                | Dremio | Oracle,
+                 _,
+             ) => {
+                 if quote_config.unwrap_or(true) {
+@@ -2699,8 +2713,8 @@ impl AdapterImpl {
+                 Ok(none_value())
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | Fabric | DuckDB
+-            | LakeCompute | ClickHouse | Exasol | Starburst | Athena | Trino | Datafusion
+-            | Dremio | Oracle => {
++            | LakeCompute | ClickHouse | Exasol | StarRocks | Starburst | Athena | Trino
++            | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -2744,8 +2758,8 @@ impl AdapterImpl {
+                 Ok(result)
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | Exasol | Starburst | Athena | Trino | Datafusion | Dremio
+-            | Oracle => {
++            | LakeCompute | Fabric | Exasol | StarRocks | Starburst | Athena | Trino
++            | Datafusion | Dremio | Oracle => {
+                 let mut result = vec![];
+                 for (_, column) in columns_map {
+                     let col_name = if column.quote.unwrap_or(false) {
+@@ -2947,6 +2961,9 @@ impl AdapterImpl {
+             (Exasol, Custom) => NotSupported,
+ 
+             // ClickHouse (dbt-clickhouse impl.py CONSTRAINT_SUPPORT)
++            (StarRocks, PrimaryKey) => NotEnforced,
++            (StarRocks, Check | NotNull | Unique | ForeignKey | Custom) => NotSupported,
++
+             (ClickHouse, Check) => Enforced,
+             (ClickHouse, NotNull | Unique | PrimaryKey | ForeignKey | Custom) => NotSupported,
+ 
+@@ -3059,7 +3076,7 @@ impl AdapterImpl {
+         }
+ 
+         match self.adapter_type() {
+-            Postgres | Bigquery | DuckDB | LakeCompute | Exasol => {
++            Postgres | Bigquery | DuckDB | LakeCompute | Exasol | StarRocks => {
+                 let grantee_cols = record_batch.column_values::<StringArray>("grantee")?;
+                 let privilege_cols = record_batch.column_values::<StringArray>("privilege_type")?;
+ 
+@@ -3283,8 +3300,8 @@ impl AdapterImpl {
+                 Ok(AgateTable::from_record_batch(Arc::new(catalog)))
+             }
+             Snowflake | Bigquery | Databricks | Spark | DuckDB | LakeCompute | Postgres
+-            | Salesforce | Fabric | ClickHouse | Exasol | Athena | Starburst | Trino
+-            | Datafusion | Dremio | Oracle => Err(AdapterError::new(
++            | Salesforce | Fabric | ClickHouse | Exasol | StarRocks | Athena | Starburst
++            | Trino | Datafusion | Dremio | Oracle => Err(AdapterError::new(
+                 AdapterErrorKind::NotSupported,
+                 "build_catalog_from_show_tables_and_svv_columns is only supported for Redshift",
+             )),
+@@ -3299,8 +3316,8 @@ impl AdapterImpl {
+         match self.adapter_type() {
+             Bigquery => nest_column_data_types(columns, constraints),
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -3338,8 +3355,8 @@ impl AdapterImpl {
+         match self.adapter_type() {
+             Bigquery => Ok(Value::from(render_struct_projection(col_name, data_type))),
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -3436,8 +3453,8 @@ impl AdapterImpl {
+                 Ok(none_value())
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -3490,8 +3507,8 @@ impl AdapterImpl {
+                 Self::parse_dataset_location(&batch)
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -3548,8 +3565,8 @@ impl AdapterImpl {
+                 Ok(none_value())
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -3625,8 +3642,8 @@ impl AdapterImpl {
+             }
+             Salesforce => todo!("load_dataframe() for the Salesforce adapter"),
+             Postgres | Snowflake | Databricks | Redshift | Spark | DuckDB | LakeCompute
+-            | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino | Datafusion | Dremio
+-            | Oracle => {
++            | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena | Trino
++            | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery or Salesforce adapter")
+             }
+         }
+@@ -3677,8 +3694,8 @@ impl AdapterImpl {
+                 Ok(none_value())
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -3806,7 +3823,10 @@ impl AdapterImpl {
+     pub fn verify_database(&self, database: String) -> AdapterResult<Value> {
+         match self.inner_adapter() {
+             Replay(_, replay) => replay.replay_verify_database(&database),
+-            Impl(adapter_type @ (Postgres | DuckDB | LakeCompute | ClickHouse), engine) => {
++            Impl(
++                adapter_type @ (Postgres | DuckDB | LakeCompute | ClickHouse | StarRocks),
++                engine,
++            ) => {
+                 if let Some(configured_database) = engine.get_configured_database_name() {
+                     if database == configured_database {
+                         Ok(Value::from(()))
+@@ -3923,8 +3943,8 @@ impl AdapterImpl {
+                 }
+             }
+             adapter_type @ (Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark
+-            | DuckDB | LakeCompute | Fabric | ClickHouse | Exasol | Starburst
+-            | Athena | Trino | Datafusion | Dremio | Oracle) => {
++            | DuckDB | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks
++            | Starburst | Athena | Trino | Datafusion | Dremio | Oracle) => {
+                 unimplemented!(
+                     "is_replaceable is only available with BigQuery adapter, not {}",
+                     adapter_type
+@@ -3988,8 +4008,8 @@ impl AdapterImpl {
+                 Ok(Value::from_object(validated_config))
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -4012,8 +4032,8 @@ impl AdapterImpl {
+                 adapter_type,
+             ),
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -4036,8 +4056,8 @@ impl AdapterImpl {
+                 ),
+             ),
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -4063,8 +4083,8 @@ impl AdapterImpl {
+                 Ok(Value::from_serialize(options))
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => Err(minijinja::Error::new(
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => Err(minijinja::Error::new(
+                 minijinja::ErrorKind::InvalidOperation,
+                 "get_common_options is only available with BigQuery adapter",
+             )),
+@@ -4105,8 +4125,8 @@ impl AdapterImpl {
+                 Ok(Value::from(result))
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -4188,8 +4208,8 @@ impl AdapterImpl {
+                 fabric::list_relations(engine.as_ref(), query_ctx, conn, db_schema, token)
+             }
+             Impl(
+-                adapter_type @ (Postgres | Salesforce | ClickHouse | Exasol | Starburst | Athena
+-                | Trino | Datafusion | Dremio | Oracle),
++                adapter_type @ (Postgres | Salesforce | ClickHouse | Exasol | StarRocks | Starburst
++                | Athena | Trino | Datafusion | Dremio | Oracle),
+                 _,
+             ) => {
+                 let err = AdapterError::new(
+@@ -4298,8 +4318,8 @@ impl AdapterImpl {
+                 Ok(Value::from(result))
+             }
+             Postgres | Snowflake | Bigquery | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with Databricksadapter")
+             }
+         }
+@@ -4450,8 +4470,8 @@ impl AdapterImpl {
+             }
+ 
+             Postgres | Snowflake | Bigquery | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with Databricks adapter")
+             }
+         }
+@@ -4528,8 +4548,8 @@ impl AdapterImpl {
+                 Ok(())
+             }
+             Postgres | Snowflake | Bigquery | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with Databricks adapter")
+             }
+         }
+@@ -4637,8 +4657,8 @@ impl AdapterImpl {
+                 Ok(!use_managed_iceberg)
+             }
+             Postgres | Snowflake | Bigquery | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with Databricks adapter")
+             }
+         }
+@@ -5021,8 +5041,8 @@ impl AdapterImpl {
+                 Ok(())
+             }
+             Postgres | Snowflake | Databricks | Redshift | Salesforce | Spark | DuckDB
+-            | LakeCompute | Fabric | ClickHouse | Exasol | Starburst | Athena | Trino
+-            | Datafusion | Dremio | Oracle => {
++            | LakeCompute | Fabric | ClickHouse | Exasol | StarRocks | Starburst | Athena
++            | Trino | Datafusion | Dremio | Oracle => {
+                 unimplemented!("only available with BigQuery adapter")
+             }
+         }
+@@ -5493,8 +5513,8 @@ pub(crate) fn adapter_specific_behavior_flags(adapter_type: AdapterType) -> Vec<
+             );
+             vec![skip_autocommit_transaction_statements, grants_extended]
+         }
+-        Postgres | Salesforce | Spark | DuckDB | LakeCompute | ClickHouse | Exasol | Starburst
+-        | Athena | Trino | Datafusion | Dremio | Oracle => vec![],
++        Postgres | Salesforce | Spark | DuckDB | LakeCompute | ClickHouse | Exasol | StarRocks
++        | Starburst | Athena | Trino | Datafusion | Dremio | Oracle => vec![],
+     }
+ }
+ 
+@@ -5647,7 +5667,7 @@ impl AdapterImpl {
+         }
+     }
+ 
+-    /// ClickHouse `adapter.is_before_version(version)` — see
++    /// Warehouse `adapter.is_before_version(version)` — see
+     /// [`metadata::clickhouse::ClickHouseCapabilities::is_before`].
+     pub fn is_before_version(
+         &self,
+@@ -5655,10 +5675,16 @@ impl AdapterImpl {
+         version: &str,
+         token: CancellationToken,
+     ) -> AdapterResult<bool> {
+-        metadata::clickhouse::server_capabilities(self, state, token).is_before(version)
++        match self.adapter_type() {
++            StarRocks => {
++                metadata::starrocks::capabilities::server_capabilities(self, state, token)?
++                    .is_before(version)
++            }
++            _ => metadata::clickhouse::server_capabilities(self, state, token).is_before(version),
++        }
+     }
+ 
+-    /// ClickHouse `adapter.is_at_or_after_version(version)` — see
++    /// Warehouse `adapter.is_at_or_after_version(version)` — see
+     /// [`metadata::clickhouse::ClickHouseCapabilities::is_at_or_after`].
+     pub fn is_at_or_after_version(
+         &self,
+@@ -5666,7 +5692,14 @@ impl AdapterImpl {
+         version: &str,
+         token: CancellationToken,
+     ) -> AdapterResult<bool> {
+-        metadata::clickhouse::server_capabilities(self, state, token).is_at_or_after(version)
++        match self.adapter_type() {
++            StarRocks => {
++                metadata::starrocks::capabilities::server_capabilities(self, state, token)?
++                    .is_at_or_after(version)
++            }
++            _ => metadata::clickhouse::server_capabilities(self, state, token)
++                .is_at_or_after(version),
++        }
+     }
+ 
+     /// ClickHouse `adapter.calculate_incremental_strategy(strategy)` — see
+diff --git a/crates/dbt-adapter/src/adapter/mod.rs b/crates/dbt-adapter/src/adapter/mod.rs
+index bc664d9..846111c 100644
+--- a/crates/dbt-adapter/src/adapter/mod.rs
++++ b/crates/dbt-adapter/src/adapter/mod.rs
+@@ -2558,6 +2558,7 @@ impl Adapter {
+                     | AdapterType::Fabric
+                     | AdapterType::ClickHouse
+                     | AdapterType::Exasol
++                    | AdapterType::StarRocks
+                     | AdapterType::Athena
+                     | AdapterType::Starburst
+                     | AdapterType::Trino
+@@ -2588,6 +2589,7 @@ impl Adapter {
+                 | AdapterType::Fabric
+                 | AdapterType::ClickHouse
+                 | AdapterType::Exasol
++                | AdapterType::StarRocks
+                 | AdapterType::Athena
+                 | AdapterType::Starburst
+                 | AdapterType::Trino
+@@ -3403,7 +3405,7 @@ impl Adapter {
+         }
+     }
+ 
+-    /// ClickHouse: see [AdapterImpl::is_before_version].
++    /// ClickHouse/StarRocks: see [AdapterImpl::is_before_version].
+     pub fn is_before_version(
+         &self,
+         state: &State,
+@@ -3422,7 +3424,7 @@ impl Adapter {
+         }
+     }
+ 
+-    /// ClickHouse: see [AdapterImpl::is_at_or_after_version].
++    /// ClickHouse/StarRocks: see [AdapterImpl::is_at_or_after_version].
+     pub fn is_at_or_after_version(
+         &self,
+         state: &State,
+diff --git a/crates/dbt-adapter/src/column/column_builder.rs b/crates/dbt-adapter/src/column/column_builder.rs
+index 9565836..44955c3 100644
+--- a/crates/dbt-adapter/src/column/column_builder.rs
++++ b/crates/dbt-adapter/src/column/column_builder.rs
+@@ -31,6 +31,7 @@ impl ColumnBuilder {
+             DuckDB | LakeCompute => Self::build_duckdb(field, type_ops),
+             Fabric => Ok(Self::build_fabric(field, type_ops)),
+             ClickHouse => Self::build_clickhouse(field, type_ops),
++            StarRocks => Self::build_starrocks(field, type_ops),
+             Exasol => Ok(Self::build_exasol(field, type_ops)),
+             Starburst => todo!("Starburst"),
+             Athena => todo!("Athena"),
+@@ -52,8 +53,8 @@ impl ColumnBuilder {
+     ) -> Column {
+         use AdapterType::*;
+         match self.adapter_type {
+-            Postgres => Column::new(
+-                Postgres,
++            Postgres | StarRocks => Column::new(
++                self.adapter_type,
+                 name,
+                 dtype,
+                 char_size,
+@@ -238,6 +239,45 @@ impl ColumnBuilder {
+         ))
+     }
+ 
++    fn build_starrocks(field: &FieldRef, type_ops: &dyn TypeOps) -> AdapterResult<Column> {
++        let dtype = original_type_string(AdapterType::StarRocks, field)
++            .map(|s| s.into_owned())
++            .unwrap_or_else(|| {
++                let mut out = String::new();
++                type_ops
++                    .format_arrow_type_as_sql(field.data_type(), field.is_nullable(), &mut out)
++                    .expect("StarRocks type formatting must be defined");
++                out
++            });
++        let upper = dtype.to_ascii_uppercase();
++        let char_size = upper
++            .strip_prefix("VARCHAR(")
++            .and_then(|s| s.strip_suffix(')'))
++            .and_then(|s| s.parse().ok());
++        let (numeric_precision, numeric_scale) = if let Some(inner) = upper
++            .strip_prefix("DECIMAL(")
++            .and_then(|s| s.strip_suffix(')'))
++        {
++            let mut parts = inner.split(',');
++            (
++                parts.next().and_then(|s| s.trim().parse::<u64>().ok()),
++                parts.next().and_then(|s| s.trim().parse::<u64>().ok()),
++            )
++        } else {
++            sql_types::numeric_precision_scale(AdapterType::StarRocks, field.data_type())?
++                .map(|(p, s)| (Some(u64::from(p)), s.map(|s| u64::try_from(s).unwrap_or(0))))
++                .unwrap_or((None, None))
++        };
++        Ok(Column::new(
++            AdapterType::StarRocks,
++            field.name().to_string(),
++            dtype,
++            char_size,
++            numeric_precision,
++            numeric_scale,
++        ))
++    }
++
+     fn build_fabric(field: &FieldRef, type_ops: &dyn TypeOps) -> Column {
+         use AdapterType::Fabric;
+         let data_type = field.data_type();
+diff --git a/crates/dbt-adapter/src/column/types.rs b/crates/dbt-adapter/src/column/types.rs
+index b6c0a54..f13dae7 100644
+--- a/crates/dbt-adapter/src/column/types.rs
++++ b/crates/dbt-adapter/src/column/types.rs
+@@ -282,6 +282,10 @@ impl ColumnStatic {
+             // ClickHouseColumn.string_type ignores the size: always plain String,
+             // never FixedString (would break contract comparisons and ALTERs).
+             AdapterType::ClickHouse => "String".to_string(),
++            AdapterType::StarRocks => match size {
++                Some(size) => format!("varchar({size})"),
++                None => "varchar".to_string(),
++            },
+             _ => match size {
+                 Some(size) => format!("character varying({size})"),
+                 _ => "character varying".to_string(),
+@@ -909,6 +913,10 @@ impl Column {
+                 matches!(self.core_dtype.to_lowercase().as_str(), "int64")
+             }
+             AdapterType::Snowflake => false,
++            AdapterType::StarRocks => matches!(
++                self.core_dtype.to_lowercase().as_str(),
++                "tinyint" | "smallint" | "int" | "integer" | "bigint" | "largeint"
++            ),
+             _ => {
+                 matches!(
+                     self.core_dtype.to_lowercase().as_str(),
+@@ -955,6 +963,13 @@ impl Column {
+ 
+     fn is_string(&self) -> bool {
+         match self._adapter_type {
++            AdapterType::StarRocks => {
++                let dtype = self.core_dtype.to_lowercase();
++                matches!(dtype.as_str(), "char" | "varchar" | "text" | "string")
++                    || dtype.starts_with("char(")
++                    || dtype.starts_with("varchar(")
++                    || dtype.starts_with("string")
++            }
+             AdapterType::Bigquery | AdapterType::ClickHouse => {
+                 matches!(
+                     self.core_dtype.to_lowercase().as_str(),
+@@ -1730,4 +1745,26 @@ mod tests {
+             "`col_b` int NOT NULL COMMENT 'has a description'"
+         );
+     }
++    #[test]
++    fn starrocks_column_classifications_cover_native_types() {
++        let integer = Column::new(
++            AdapterType::StarRocks,
++            "id".to_string(),
++            "LARGEINT".to_string(),
++            None,
++            None,
++            None,
++        );
++        assert!(integer.is_integer());
++        let text = Column::new(
++            AdapterType::StarRocks,
++            "name".to_string(),
++            "CHAR(10)".to_string(),
++            Some(10),
++            None,
++            None,
++        );
++        assert!(text.is_string());
++        assert_eq!(text.as_static().string_type(Some(10)), "varchar(10)");
++    }
+ }
+diff --git a/crates/dbt-adapter/src/metadata/get_relation.rs b/crates/dbt-adapter/src/metadata/get_relation.rs
+index 806fc1d..054a774 100644
+--- a/crates/dbt-adapter/src/metadata/get_relation.rs
++++ b/crates/dbt-adapter/src/metadata/get_relation.rs
+@@ -78,6 +78,9 @@ pub fn get_relation(
+         AdapterType::ClickHouse => clickhouse_get_relation(
+             adapter, state, ctx, conn, database, schema, identifier, token,
+         ),
++        AdapterType::StarRocks => starrocks_get_relation(
++            adapter, state, ctx, conn, database, schema, identifier, token,
++        ),
+         AdapterType::Exasol => exasol_get_relation(
+             adapter, state, ctx, conn, database, schema, identifier, token,
+         ),
+@@ -90,6 +93,55 @@ pub fn get_relation(
+     }
+ }
+ 
++#[allow(clippy::too_many_arguments)]
++fn starrocks_get_relation(
++    adapter: &AdapterImpl,
++    state: &State,
++    ctx: &QueryCtx,
++    conn: &'_ mut dyn Connection,
++    database: &str,
++    schema: &str,
++    identifier: &str,
++    token: CancellationToken,
++) -> AdapterResult<Option<Box<dyn BaseRelation>>> {
++    let lit = SqlLiteralFormatter::new(AdapterType::StarRocks);
++    let schema_lit = lit.format_str(schema);
++    let identifier_lit = lit.format_str(identifier);
++    let internal = database.is_empty() || database == "default_catalog";
++    let prefix = if internal {
++        String::new()
++    } else {
++        format!("`{}`.", database.replace('`', "``"))
++    };
++    let sql = format!(
++        "select table_type from {prefix}information_schema.tables where table_schema = {schema_lit} and table_name = {identifier_lit} union all select 'MATERIALIZED VIEW' from {prefix}information_schema.materialized_views where table_schema = {schema_lit} and table_name = {identifier_lit} limit 1"
++    );
++    let batch = adapter
++        .engine()
++        .execute(Some(state), conn, ctx, &sql, token)?;
++    if batch.num_rows() == 0 {
++        return Ok(None);
++    }
++    let types = batch.column_values::<StringArray>("table_type")?;
++    let relation_type =
++        RelationType::from_adapter_type(adapter.adapter_type(), &types.value(0).to_uppercase());
++    let database = if internal {
++        String::new()
++    } else {
++        database.to_string()
++    };
++    Ok(Some(Box::new(
++        Relation::new(
++            adapter.adapter_type(),
++            database,
++            schema.to_string(),
++            identifier.to_string(),
++        )
++        .with_relation_type(relation_type)
++        .with_quoting(adapter.quoting()),
++    )))
++}
++
+ /// Parses an `INFORMATION_SCHEMA.ROUTINES`-shaped result batch into a
+ /// [`Relation`].
+ pub(crate) fn relation_from_routines_batch(
+diff --git a/crates/dbt-adapter/src/metadata/mod.rs b/crates/dbt-adapter/src/metadata/mod.rs
+index e26149e..f35bfe6 100644
+--- a/crates/dbt-adapter/src/metadata/mod.rs
++++ b/crates/dbt-adapter/src/metadata/mod.rs
+@@ -136,8 +136,9 @@ pub(crate) mod metadata_adapter;
+ pub(crate) mod postgres;
+ pub(crate) mod redshift;
+ pub(crate) mod salesforce;
+-pub mod snowflake; // XXX: temporarily pub before the refactor is complete
++pub mod snowflake;
+ pub(crate) mod spark;
++pub mod starrocks; // XXX: temporarily pub before the refactor is complete
+ pub(crate) mod view_definition;
+ 
+ // Re-export `metadata_adapter` symbols
+diff --git a/crates/dbt-adapter/src/metadata/starrocks.rs b/crates/dbt-adapter/src/metadata/starrocks.rs
+new file mode 100644
+index 0000000..8cb8b11
+--- /dev/null
++++ b/crates/dbt-adapter/src/metadata/starrocks.rs
+@@ -0,0 +1,290 @@
++pub mod capabilities;
++
++// StarRocks metadata adapter.
++//
++// Provides the schema-creation preflight (`create_schemas_if_not_exists` ->
++// `starrocks__create_schema`), per-relation schema fetch for unit tests and
++// contracts (`list_relations_schemas_inner`, via a zero-row probe — the
++// MySQL ADBC driver is expected to return a result schema for empty probes; this remains unverified), and
++// catalog parsing for `compile --write-catalog`
++// (`build_schemas_from_stats_sql` / `build_columns_from_get_columns` over the
++// RecordBatch produced by `starrocks__get_catalog`). Relation-cache hydration is
++// intentionally empty, so dbt falls back to the per-relation
++// `list_relations_without_caching` / `get_relation` macros. Metadata-based
++// loaded_at_query freshness is handled by dbt-freshness outside this metadata adapter;
++// loaded_at_field-only metadata freshness is staged; `freshness_inner` stays unimplemented until the shared
++// task graph handles the Source command.
++
++use crate::AdapterEngine;
++use crate::adapter::adapter_impl::AdapterImpl;
++use crate::connection::AdapterConnectionFactory;
++use crate::errors::{AdapterError, AdapterErrorKind, AsyncAdapterResult, Cancellable};
++use crate::{AdapterResult, metadata::*, record_batch::RecordBatchExt};
++use arrow_schema::Schema;
++use dbt_adbc::{Connection, QueryCtx};
++use dbt_common::cancellation::CancellationToken;
++
++use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
++
++use dbt_adapter_core::ExecutionPhase;
++use dbt_schemas::schemas::{
++    legacy_catalog::{CatalogNodeStats, CatalogTable, ColumnMetadata, TableMetadata},
++    relations::base::{BaseRelation, RelationPattern},
++};
++use indexmap::IndexMap;
++use minijinja::State;
++
++use std::collections::btree_map::Entry;
++use std::collections::{BTreeMap, HashMap};
++use std::future;
++use std::sync::Arc;
++
++pub struct StarRocksMetadataAdapter {
++    adapter: AdapterImpl,
++}
++
++impl StarRocksMetadataAdapter {
++    pub fn new(engine: Arc<dyn AdapterEngine>) -> Self {
++        let adapter = AdapterImpl::new(engine, None);
++        Self { adapter }
++    }
++}
++
++impl MetadataAdapter for StarRocksMetadataAdapter {
++    fn adapter_type(&self) -> AdapterType {
++        self.adapter.adapter_type()
++    }
++
++    fn build_schemas_from_stats_sql(
++        &self,
++        stats_sql_result: Arc<RecordBatch>,
++    ) -> AdapterResult<BTreeMap<String, CatalogTable>> {
++        if stats_sql_result.num_rows() == 0 {
++            return Ok(BTreeMap::new());
++        }
++
++        let table_catalogs = stats_sql_result.column_values::<StringArray>("table_database")?;
++        let table_schemas = stats_sql_result.column_values::<StringArray>("table_schema")?;
++        let table_names = stats_sql_result.column_values::<StringArray>("table_name")?;
++        let data_types = stats_sql_result.column_values::<StringArray>("table_type")?;
++        let comments = stats_sql_result.column_values::<StringArray>("table_comment")?;
++        let table_owners = stats_sql_result.column_values::<StringArray>("table_owner")?;
++
++        let mut result = BTreeMap::<String, CatalogTable>::new();
++
++        for i in 0..table_catalogs.len() {
++            let catalog = table_catalogs.value(i);
++            let schema = table_schemas.value(i);
++            let table = table_names.value(i);
++            let data_type = data_types.value(i);
++            let comment = comments.value(i);
++            let owner = table_owners.value(i);
++
++            let fully_qualified_name = if catalog.is_empty() {
++                format!("{schema}.{table}").to_lowercase()
++            } else {
++                format!("{catalog}.{schema}.{table}").to_lowercase()
++            };
++
++            let entry = result.entry(fully_qualified_name.clone());
++
++            if matches!(entry, Entry::Vacant(_)) {
++                let node_metadata = TableMetadata {
++                    materialization_type: data_type.to_string(),
++                    schema: schema.to_string(),
++                    name: table.to_string(),
++                    database: Some(catalog.to_string()),
++                    comment: match comment {
++                        "" => None,
++                        _ => Some(comment.to_string()),
++                    },
++                    owner: Some(owner.to_string()),
++                };
++
++                let no_stats = CatalogNodeStats {
++                    id: "has_stats".to_string(),
++                    label: "Has Stats?".to_string(),
++                    value: serde_json::Value::Bool(false),
++                    description: Some(
++                        "Indicates whether there are statistics for this table".to_string(),
++                    ),
++                    include: false,
++                };
++
++                let node = CatalogTable {
++                    metadata: node_metadata,
++                    columns: IndexMap::new(),
++                    stats: BTreeMap::from([("has_stats".to_string(), no_stats)]),
++                    unique_id: None,
++                };
++                result.insert(fully_qualified_name.clone(), node);
++            }
++        }
++        Ok(result)
++    }
++
++    fn build_columns_from_get_columns(
++        &self,
++        stats_sql_result: Arc<RecordBatch>,
++    ) -> AdapterResult<BTreeMap<String, BTreeMap<String, ColumnMetadata>>> {
++        if stats_sql_result.num_rows() == 0 {
++            return Ok(BTreeMap::new());
++        }
++
++        let table_catalogs = stats_sql_result.column_values::<StringArray>("table_database")?;
++        let table_schemas = stats_sql_result.column_values::<StringArray>("table_schema")?;
++        let table_names = stats_sql_result.column_values::<StringArray>("table_name")?;
++
++        let column_names = stats_sql_result.column_values::<StringArray>("column_name")?;
++        let column_indices = stats_sql_result.column_values::<Int64Array>("column_index")?;
++        let column_types = stats_sql_result.column_values::<StringArray>("column_type")?;
++        let column_comments = stats_sql_result.column_values::<StringArray>("column_comment")?;
++
++        let mut columns_by_relation = BTreeMap::new();
++
++        for i in 0..table_catalogs.len() {
++            let catalog = table_catalogs.value(i);
++            let schema = table_schemas.value(i);
++            let table = table_names.value(i);
++
++            let fully_qualified_name = if catalog.is_empty() {
++                format!("{schema}.{table}").to_lowercase()
++            } else {
++                format!("{catalog}.{schema}.{table}").to_lowercase()
++            };
++
++            let column_name = column_names.value(i);
++            let column_index = column_indices.value(i);
++            let column_type = column_types.value(i);
++            let column_comment = column_comments.value(i);
++
++            let column = ColumnMetadata {
++                name: column_name.to_string(),
++                index: i128::from(column_index),
++                data_type: column_type.to_string(),
++                comment: match column_comment {
++                    "" => None,
++                    _ => Some(column_comment.to_string()),
++                },
++            };
++
++            columns_by_relation
++                .entry(fully_qualified_name.clone())
++                .or_insert(BTreeMap::new())
++                .insert(column_name.to_string(), column);
++        }
++        Ok(columns_by_relation)
++    }
++
++    fn list_relations_schemas_inner(
++        &self,
++        unique_id: Option<String>,
++        phase: Option<ExecutionPhase>,
++        relations: &[Arc<dyn BaseRelation>],
++        item_span_operation_id: Option<&str>,
++        token: CancellationToken,
++    ) -> AsyncAdapterResult<'_, HashMap<String, AdapterResult<Arc<Schema>>>> {
++        type Acc = HashMap<String, AdapterResult<Arc<Schema>>>;
++
++        // StarRocks uses two-part internal names and three-part external-catalog names. The
++        // Arrow schema comes straight from a zero-row probe. The MySQL ADBC
++        // driver must return the result-set schema for empty results; this remains
++        // unverified against StarRocks. The probe
++        // must render the name exactly as materializations do (quote policy
++        // included): under the default policy objects are created quoted, so an
++        // unquoted probe would uppercase-resolve to a different name. The
++        // HashMap key must match `relation.semantic_fqn()`, so both forms are
++        // carried as a tuple.
++        let keys: Vec<(String, String)> = relations
++            .iter()
++            .map(|relation| (relation.semantic_fqn(), relation.render_self_as_str()))
++            .collect();
++
++        let factory = Box::new(AdapterConnectionFactory::new(self.adapter.engine().clone()));
++
++        let adapter = self.adapter.clone();
++        let token_clone = token.clone();
++        let map_f = move |conn: &'_ mut dyn Connection,
++                          key: &(String, String)|
++              -> AdapterResult<Arc<Schema>> {
++            let (_semantic_fqn, sql_name) = key;
++            let sql = format!("select * from {sql_name} where false limit 0");
++            let mut ctx = QueryCtx::default().with_desc("Get table schema");
++            if let Some(node_id) = unique_id.clone() {
++                ctx = ctx.with_node_id(&node_id);
++            }
++            if let Some(phase) = phase {
++                ctx = ctx.with_phase(phase.as_str());
++            }
++            let (_, table) = adapter.query(&ctx, conn, &sql, None, token_clone.clone())?;
++            Ok(table.original_record_batch().schema())
++        };
++
++        let reduce_f = |acc: &mut Acc,
++                        key: (String, String),
++                        schema: AdapterResult<Arc<Schema>>|
++         -> Result<(), Cancellable<AdapterError>> {
++            let (semantic_fqn, _sql_name) = key;
++            acc.insert(semantic_fqn, schema);
++            Ok(())
++        };
++
++        run_schema_cache_map_reduce(
++            factory,
++            keys,
++            item_span_operation_id,
++            map_f,
++            reduce_f,
++            None,
++            token,
++        )
++    }
++
++    fn list_relations_schemas_by_patterns_inner(
++        &self,
++        _patterns: &[RelationPattern],
++        _token: CancellationToken,
++    ) -> AsyncAdapterResult<'_, Vec<(String, AdapterResult<RelationSchemaPair>)>> {
++        let err = AdapterError::new(
++            AdapterErrorKind::NotSupported,
++            "list_relations_schemas_by_patterns is not yet implemented for the StarRocks metadata adapter",
++        );
++        Box::pin(future::ready(Err(Cancellable::Error(err))))
++    }
++
++    fn freshness_inner(
++        &self,
++        _relations: &[Arc<dyn BaseRelation>],
++        _token: CancellationToken,
++    ) -> AsyncAdapterResult<'_, BTreeMap<String, MetadataFreshness>> {
++        let err = AdapterError::new(
++            AdapterErrorKind::NotSupported,
++            "metadata-based source freshness is not yet implemented for the StarRocks adapter",
++        );
++        Box::pin(future::ready(Err(Cancellable::Error(err))))
++    }
++
++    fn create_schemas_if_not_exists(
++        &self,
++        state: &State<'_, '_>,
++        catalog_schemas: Vec<(String, String, String)>,
++    ) -> AdapterResult<Vec<(String, String, String, AdapterResult<()>)>> {
++        create_schemas_if_not_exists(&self.adapter, self, state, catalog_schemas)
++    }
++
++    fn supports_relation_progress(&self) -> bool {
++        false
++    }
++
++    fn list_relations_in_parallel_inner(
++        &self,
++        _db_schemas: &[CatalogAndSchema],
++        _token: CancellationToken,
++        _report_progress: bool,
++    ) -> AsyncAdapterResult<'_, BTreeMap<CatalogAndSchema, AdapterResult<RelationVec>>> {
++        // Cache hydration not implemented: dbt falls back to per-relation
++        // `list_relations_without_caching` / `get_relation` macros.
++        let future = async move { Ok(BTreeMap::new()) };
++        Box::pin(future)
++    }
++}
+diff --git a/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
+new file mode 100644
+index 0000000..d08410e
+--- /dev/null
++++ b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
+@@ -0,0 +1,124 @@
++use crate::adapter::adapter_impl::AdapterImpl;
++use crate::errors::{AdapterError, AdapterErrorKind};
++use crate::query_ctx::{node_id_from_state, query_ctx_from_state};
++use crate::record_batch::RecordBatchExt;
++use crate::{AdapterEngine, AdapterResult};
++use arrow::array::StringArray;
++use dbt_adbc::QueryCtx;
++use dbt_common::cancellation::CancellationToken;
++use minijinja::State;
++use std::collections::HashMap;
++use std::sync::{Arc, LazyLock, RwLock};
++
++#[derive(Debug, Clone)]
++pub struct StarRocksCapabilities {
++    pub server_version: String,
++}
++static CAPABILITIES: LazyLock<RwLock<HashMap<usize, Arc<StarRocksCapabilities>>>> =
++    LazyLock::new(|| RwLock::new(HashMap::new()));
++
++pub fn server_capabilities(
++    adapter: &AdapterImpl,
++    state: &State,
++    token: CancellationToken,
++) -> AdapterResult<Arc<StarRocksCapabilities>> {
++    let engine = adapter.engine();
++    let engine_key = Arc::as_ptr(&engine) as *const () as usize;
++    if let Some(cached) = CAPABILITIES.read().unwrap().get(&engine_key).cloned() {
++        return Ok(cached);
++    }
++    let ctx = query_ctx_from_state(state)?.with_desc("StarRocks capability probe");
++    let mut conn = adapter.borrow_tlocal_connection(Some(state), node_id_from_state(state))?;
++    let version = probe_version(engine.as_ref(), conn.as_mut(), &ctx, token)?.ok_or_else(|| {
++        AdapterError::new(
++            AdapterErrorKind::UnexpectedResult,
++            "StarRocks current_version() returned no rows",
++        )
++    })?;
++    let value = Arc::new(StarRocksCapabilities {
++        server_version: version,
++    });
++    CAPABILITIES
++        .write()
++        .unwrap()
++        .insert(engine_key, value.clone());
++    Ok(value)
++}
++
++fn probe_version(
++    engine: &dyn AdapterEngine,
++    conn: &mut dyn dbt_adbc::Connection,
++    ctx: &QueryCtx,
++    token: CancellationToken,
++) -> AdapterResult<Option<String>> {
++    let batch = engine.execute(None, conn, ctx, "select current_version() as v", token)?;
++    if batch.num_rows() == 0 {
++        return Ok(None);
++    }
++    Ok(Some(
++        batch
++            .column_values::<StringArray>("v")?
++            .value(0)
++            .to_string(),
++    ))
++}
++pub fn parse_numeric_version(version: &str) -> Option<Vec<i64>> {
++    let release = version.split(['-', ' ', '+']).next().unwrap_or("");
++    let parts = release.split('.').collect::<Vec<_>>();
++    if parts.is_empty() {
++        return None;
++    }
++    parts.into_iter().map(|s| s.parse().ok()).collect()
++}
++fn compare_versions(left: &str, right: &str) -> AdapterResult<i32> {
++    let Some(a) = parse_numeric_version(left) else {
++        return Err(AdapterError::new(
++            AdapterErrorKind::Configuration,
++            format!("Invalid StarRocks version: {left}"),
++        ));
++    };
++    let Some(b) = parse_numeric_version(right) else {
++        return Err(AdapterError::new(
++            AdapterErrorKind::Configuration,
++            format!("Invalid StarRocks version: {right}"),
++        ));
++    };
++    Ok(a.cmp(&b) as i32)
++}
++impl StarRocksCapabilities {
++    pub fn is_before(&self, version: &str) -> AdapterResult<bool> {
++        if self.server_version.is_empty() {
++            return Err(AdapterError::new(
++                AdapterErrorKind::Configuration,
++                "StarRocks server version is unknown",
++            ));
++        }
++        Ok(compare_versions(version, &self.server_version)? > 0)
++    }
++    pub fn is_at_or_after(&self, version: &str) -> AdapterResult<bool> {
++        if self.server_version.is_empty() {
++            return Err(AdapterError::new(
++                AdapterErrorKind::Configuration,
++                "StarRocks server version is unknown",
++            ));
++        }
++        Ok(compare_versions(&self.server_version, version)? >= 0)
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn caps(v: &str) -> StarRocksCapabilities {
++        StarRocksCapabilities {
++            server_version: v.to_string(),
++        }
++    }
++    #[test]
++    fn dotted_and_suffix_versions() {
++        assert!(caps("3.3.22").is_before("3.4.0").unwrap());
++        assert!(!caps("3.4.0").is_before("3.4.0").unwrap());
++        assert!(caps("4.0.10").is_before("4.1.0").unwrap());
++        assert!(!caps("4.1.8-b16342f").is_before("4.1.8").unwrap());
++        assert!(caps("").is_before("99.0.0").is_err());
++    }
++}
+diff --git a/crates/dbt-adapter/src/relation/factory.rs b/crates/dbt-adapter/src/relation/factory.rs
+index 90260d9..1d8942d 100644
+--- a/crates/dbt-adapter/src/relation/factory.rs
++++ b/crates/dbt-adapter/src/relation/factory.rs
+@@ -17,7 +17,7 @@ pub fn create_static_relation(
+     use AdapterType::*;
+     let result = match adapter_type {
+         Snowflake | Databricks | Spark | Fabric | DuckDB | LakeCompute | Exasol | Postgres
+-        | Redshift | Salesforce | Bigquery | ClickHouse => {
++        | Redshift | Salesforce | Bigquery | ClickHouse | StarRocks => {
+             let relation_type = RelationStatic {
+                 adapter_type,
+                 quoting,
+diff --git a/crates/dbt-adapter/src/relation/relation_impl.rs b/crates/dbt-adapter/src/relation/relation_impl.rs
+index 794a482..0d394da 100644
+--- a/crates/dbt-adapter/src/relation/relation_impl.rs
++++ b/crates/dbt-adapter/src/relation/relation_impl.rs
+@@ -39,6 +39,13 @@ use std::sync::Arc;
+ 
+ fn include_policy(adapter_type: AdapterType, path: &RelationPath) -> Policy {
+     match adapter_type {
++        AdapterType::StarRocks => Policy::new(
++            path.database
++                .as_deref()
++                .is_some_and(|db| !db.is_empty() && db != "default_catalog"),
++            true,
++            true,
++        ),
+         AdapterType::DuckDB => Policy::new(
+             path.database.as_ref().is_some_and(|db| {
+                 !db.is_empty()
+@@ -2503,4 +2510,38 @@ mod tests {
+             );
+         }
+     }
++    #[test]
++    fn starrocks_relation_rendering_preserves_catalog_components() {
++        let quoting = default_resolved_quoting_for(AdapterType::StarRocks);
++        let internal = Relation::new(
++            AdapterType::StarRocks,
++            Some("default_catalog".to_string()),
++            Some("analytics".to_string()),
++            Some("orders".to_string()),
++        )
++        .with_quoting(quoting);
++        assert_eq!(internal.render_self_as_str(), "`analytics`.`orders`");
++        let external = Relation::new(
++            AdapterType::StarRocks,
++            Some("iceberg_catalog".to_string()),
++            Some("bronze.sales".to_string()),
++            Some("orders".to_string()),
++        )
++        .with_quoting(quoting);
++        assert_eq!(
++            external.render_self_as_str(),
++            "`iceberg_catalog`.`bronze.sales`.`orders`"
++        );
++        let nested = Relation::new(
++            AdapterType::StarRocks,
++            Some("default_catalog".to_string()),
++            Some("bronze.nz_stats.census".to_string()),
++            Some("orders".to_string()),
++        )
++        .with_quoting(quoting);
++        assert_eq!(
++            nested.render_self_as_str(),
++            "`bronze.nz_stats.census`.`orders`"
++        );
++    }
+ }
+diff --git a/crates/dbt-adapter/src/sql_types.rs b/crates/dbt-adapter/src/sql_types.rs
+index 88bec26..2fa16df 100644
+--- a/crates/dbt-adapter/src/sql_types.rs
++++ b/crates/dbt-adapter/src/sql_types.rs
+@@ -188,6 +188,7 @@ impl TypeOps for DefaultTypeOps {
+             Postgres | Salesforce => postgres::try_format_type(data_type, nullable, out),
+             Fabric => fabric::try_format_type(data_type, nullable, out),
+             ClickHouse => clickhouse::try_format_type(data_type, nullable, out),
++            StarRocks => starrocks::try_format_type(data_type, nullable, out),
+             _ => {
+                 // Logical types without native Arrow encodings use
+                 // FixedSizeList(field, 1). Render the logical field name (for
+@@ -338,7 +339,7 @@ impl DefaultTypeOps {
+                 _,
+             ) => match adapter_type {
+                 Bigquery => "int64",
+-                Databricks => "bigint",
++                Databricks | StarRocks => "bigint",
+                 _ => "integer",
+             },
+ 
+@@ -349,6 +350,7 @@ impl DefaultTypeOps {
+                 Fabric => "real",
+                 // Exasol float type is DOUBLE PRECISION (no float8 alias).
+                 Exasol => "DOUBLE PRECISION",
++                StarRocks => "double",
+                 _ => "float8",
+             },
+ 
+@@ -362,6 +364,7 @@ impl DefaultTypeOps {
+                 Fabric => "float",
+                 // Exasol float type is DOUBLE PRECISION (no float8 alias).
+                 Exasol => "DOUBLE PRECISION",
++                StarRocks => "double",
+                 _ => "float8",
+             },
+ 
+@@ -383,6 +386,8 @@ impl DefaultTypeOps {
+                 // Exasol: fractional -> DOUBLE PRECISION; zero/negative scale
+                 // falls through to "integer" (a valid DECIMAL(18,0) alias).
+                 (Exasol, 1..) => "DOUBLE PRECISION",
++                (StarRocks, 1..) => "double",
++                (StarRocks, ..=0) => "bigint",
+                 (_, 1..) => "float8",
+                 (_, ..=0) => "integer",
+             },
+@@ -404,6 +409,7 @@ impl DefaultTypeOps {
+                 Databricks => "timestamp",
+                 Fabric => "datetime2(6)",
+                 Exasol => "timestamp",
++                StarRocks => "datetime",
+                 _ => "timestamp without time zone",
+             },
+ 
+@@ -563,6 +569,7 @@ pub const fn get_field_sql_type_metadata_key(adapter_type: AdapterType) -> &'sta
+         AdapterType::Fabric => FABRIC_METADATA_SQL_TYPE_KEY,
+         AdapterType::ClickHouse => CLICKHOUSE_METADATA_SQL_TYPE_KEY,
+         AdapterType::Exasol => "DATA_TYPE",
++        AdapterType::StarRocks => "sql.database_type_name",
+         AdapterType::Starburst => todo!(),
+         AdapterType::Athena => todo!(),
+         AdapterType::Trino => todo!(),
+@@ -583,6 +590,26 @@ pub fn original_type_string<'a>(
+     let sql_type_string = dbt_adapter_sql::types::original_type_string(adapter_type, field)
+         .map(|s| Cow::Borrowed(s.as_str()));
+ 
++    if adapter_type == AdapterType::StarRocks
++        && sql_type_string
++            .as_deref()
++            .is_some_and(|s| s.eq_ignore_ascii_case("DECIMAL"))
++        && let (Some(precision), Some(scale)) = (
++            field
++                .metadata()
++                .get("sql.precision")
++                .and_then(|v| v.parse::<u8>().ok()),
++            field
++                .metadata()
++                .get("sql.scale")
++                .and_then(|v| v.parse::<i8>().ok()),
++        )
++    {
++        // MySQL ADBC reports StarRocks DECIMAL(38,s) as decimal256(40,s).
++        let precision = if precision == 40 { 38 } else { precision };
++        return Some(Cow::Owned(format!("DECIMAL({precision}, {scale})")));
++    }
++
+     match (adapter_type, sql_type_string) {
+         (_, s @ Some(_)) => s,
+         (AdapterType::Bigquery, None) => {
+@@ -615,8 +642,8 @@ impl SdfSchemaBuilder {
+                 metadata.get(ARROW_FIELD_COMMENT_METADATA_KEY)
+             }
+             // no evidence that these drivers store comments in metadata, but just in case
+-            Postgres | Snowflake | Salesforce | Fabric | ClickHouse | Exasol | Starburst
+-            | Athena | Trino | Dremio | Oracle | Datafusion => {
++            Postgres | Snowflake | Salesforce | Fabric | ClickHouse | Exasol | StarRocks
++            | Starburst | Athena | Trino | Dremio | Oracle | Datafusion => {
+                 metadata.get(ARROW_FIELD_COMMENT_METADATA_KEY)
+             }
+         };
+@@ -653,7 +680,8 @@ impl SdfSchemaBuilder {
+         use AdapterType::*;
+         match self.adapter_type {
+             Bigquery | Redshift | Databricks | Spark | DuckDB | LakeCompute | Fabric
+-            | ClickHouse | Exasol | Starburst | Athena | Trino | Dremio | Oracle | Datafusion => {
++            | ClickHouse | Exasol | StarRocks | Starburst | Athena | Trino | Dremio | Oracle
++            | Datafusion => {
+                 let original_fields = self.original.fields();
+                 let mut sdf_fields = Vec::with_capacity(original_fields.len());
+                 for field in original_fields {
+@@ -960,6 +988,114 @@ pub mod clickhouse {
+     }
+ }
+ 
++pub mod starrocks {
++    use crate::AdapterResult;
++    use crate::errors::{AdapterError, AdapterErrorKind};
++    use arrow_schema::DataType;
++    use std::fmt::Write;
++
++    pub fn try_format_type(
++        data_type: &DataType,
++        nullable: bool,
++        out: &mut String,
++    ) -> AdapterResult<()> {
++        match data_type {
++            DataType::Null => out.push_str("TEXT"),
++            DataType::Boolean => out.push_str("BOOLEAN"),
++            DataType::Int8 | DataType::UInt8 => out.push_str("TINYINT"),
++            DataType::Int16 | DataType::UInt16 => out.push_str("SMALLINT"),
++            DataType::Int32 | DataType::UInt32 => out.push_str("INT"),
++            DataType::Int64 | DataType::UInt64 => out.push_str("BIGINT"),
++            DataType::Float16 | DataType::Float32 => out.push_str("FLOAT"),
++            DataType::Float64 => out.push_str("DOUBLE"),
++            DataType::Decimal32(p, s)
++            | DataType::Decimal64(p, s)
++            | DataType::Decimal128(p, s)
++            | DataType::Decimal256(p, s) => {
++                // MySQL ADBC reports StarRocks DECIMAL(38,10) as decimal256(40,10).
++                // Arrow's decimal256 width includes guard/sign capacity; StarRocks accepts at most 38.
++                let precision = if matches!(data_type, DataType::Decimal256(40, _)) {
++                    38
++                } else {
++                    *p
++                };
++                let scale = *s;
++                if precision > 38
++                    || scale < 0
++                    || i16::from(scale) > i16::try_from(precision).unwrap_or(0)
++                {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::UnsupportedType,
++                        format!("unsupported StarRocks DECIMAL({precision}, {scale})"),
++                    ));
++                }
++                write!(out, "DECIMAL({precision}, {s})").unwrap();
++            }
++            DataType::Timestamp(_, _) => out.push_str("DATETIME"),
++            DataType::Date32 | DataType::Date64 => out.push_str("DATE"),
++            DataType::Time32(_) | DataType::Time64(_) => out.push_str("VARCHAR"),
++            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => out.push_str("TEXT"),
++            DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
++                out.push_str("VARBINARY")
++            }
++            DataType::List(field)
++            | DataType::LargeList(field)
++            | DataType::ListView(field)
++            | DataType::LargeListView(field) => {
++                out.push_str("ARRAY<");
++                try_format_type(field.data_type(), field.is_nullable(), out)?;
++                out.push('>');
++            }
++            DataType::Struct(fields) => {
++                out.push_str("STRUCT<");
++                for (i, field) in fields.iter().enumerate() {
++                    if i > 0 {
++                        out.push_str(", ");
++                    }
++                    write!(out, "`{}` ", field.name().replace('`', "``")).unwrap();
++                    try_format_type(field.data_type(), field.is_nullable(), out)?;
++                }
++                out.push('>');
++            }
++            DataType::Map(entries, _) => {
++                let DataType::Struct(fields) = entries.data_type() else {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::UnsupportedType,
++                        "invalid Arrow MAP encoding",
++                    ));
++                };
++                if fields.len() != 2 {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::UnsupportedType,
++                        "invalid Arrow MAP entries",
++                    ));
++                }
++                out.push_str("MAP<");
++                try_format_type(fields[0].data_type(), false, out)?;
++                out.push_str(", ");
++                try_format_type(fields[1].data_type(), fields[1].is_nullable(), out)?;
++                out.push('>');
++            }
++            DataType::FixedSizeList(field, 1) if field.name().eq_ignore_ascii_case("json") => {
++                out.push_str("JSON")
++            }
++            DataType::FixedSizeList(field, 1) if field.name().eq_ignore_ascii_case("largeint") => {
++                out.push_str("LARGEINT")
++            }
++            _ => {
++                return Err(AdapterError::new(
++                    AdapterErrorKind::UnsupportedType,
++                    format!("unsupported StarRocks Arrow type {data_type}"),
++                ));
++            }
++        }
++        if !nullable {
++            out.push_str(" NOT NULL");
++        }
++        Ok(())
++    }
++}
++
+ pub mod fabric {
+ 
+     use arrow_schema::DataType;
+@@ -1048,7 +1184,8 @@ pub const fn max_varchar_size(adapter_type: AdapterType) -> Option<usize> {
+         Snowflake => Some(16_777_216),
+         Redshift => Some(256),
+         Postgres | Bigquery | Databricks | Salesforce | Spark | DuckDB | LakeCompute | Fabric
+-        | ClickHouse | Exasol | Starburst | Athena | Trino | Dremio | Oracle | Datafusion => None,
++        | ClickHouse | Exasol | StarRocks | Starburst | Athena | Trino | Dremio | Oracle
++        | Datafusion => None,
+     }
+ }
+ 
+@@ -1059,7 +1196,8 @@ pub const fn max_varbinary_size(adapter_type: AdapterType) -> Option<usize> {
+         Redshift => Some(65_535),
+         // TODO: define limits for more systems
+         Postgres | Bigquery | Databricks | Salesforce | Spark | DuckDB | LakeCompute | Fabric
+-        | ClickHouse | Exasol | Starburst | Athena | Trino | Dremio | Oracle | Datafusion => None,
++        | ClickHouse | Exasol | StarRocks | Starburst | Athena | Trino | Dremio | Oracle
++        | Datafusion => None,
+     }
+ }
+ 
+@@ -1259,9 +1397,19 @@ pub fn numeric_precision_scale(
+ ) -> AdapterResult<Option<(u8, Option<i8>)>> {
+     use AdapterType::*;
+     let precision_scale = match (adapter_type, data_type) {
+-        (_, DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale)) => {
+-            // cap precision at 38 for Redshift
+-            if adapter_type == Redshift && *precision > 38 {
++        (_, DataType::Decimal32(precision, scale) | DataType::Decimal64(precision, scale)) => {
++            if adapter_type == Redshift || adapter_type == StarRocks {
++                if *precision > 38 {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::NotSupported,
++                        format!("Decimal precision '{}' exceed 38 place limit", *precision),
++                    ));
++                }
++            }
++            Some((*precision, Some(*scale)))
++        }
++        (_, DataType::Decimal128(precision, scale)) => {
++            if (adapter_type == Redshift || adapter_type == StarRocks) && *precision > 38 {
+                 return Err(AdapterError::new(
+                     AdapterErrorKind::NotSupported,
+                     format!("Decimal precision '{}' exceed 38 place limit", *precision),
+@@ -1269,6 +1417,20 @@ pub fn numeric_precision_scale(
+             }
+             Some((*precision, Some(*scale)))
+         }
++        (_, DataType::Decimal256(precision, scale)) => {
++            if adapter_type == StarRocks && *precision == 40 {
++                // MySQL ADBC's decimal256(40,s) represents StarRocks DECIMAL(38,s).
++                Some((38, Some(*scale)))
++            } else {
++                if (adapter_type == Redshift || adapter_type == StarRocks) && *precision > 38 {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::NotSupported,
++                        format!("Decimal precision '{}' exceed 38 place limit", *precision),
++                    ));
++                }
++                Some((*precision, Some(*scale)))
++            }
++        }
+ 
+         // For integer types (i.e. non-scaled numbers)
+         (Postgres, DataType::Int8) => Some((3, Some(0))),
+@@ -1666,4 +1828,52 @@ mod tests {
+             "timestamp"
+         );
+     }
++    #[test]
++    fn starrocks_type_mappings_match_adapter_semantics() {
++        let ops = DefaultTypeOps::new(StarRocks);
++        let render = |dt| {
++            let mut out = String::new();
++            ops.format_arrow_type_as_sql(&dt, false, &mut out).unwrap();
++            out
++        };
++        assert_eq!(
++            render(DataType::Decimal256(40, 10)),
++            "DECIMAL(38, 10) NOT NULL"
++        );
++        assert_eq!(render(DataType::Int64), "BIGINT NOT NULL");
++        assert_eq!(
++            render(DataType::Timestamp(TimeUnit::Microsecond, None)),
++            "DATETIME NOT NULL"
++        );
++        assert_eq!(
++            render(DataType::Time64(TimeUnit::Microsecond)),
++            "VARCHAR NOT NULL"
++        );
++        assert_eq!(render(DataType::Binary), "VARBINARY NOT NULL");
++        let mut out = String::new();
++        ops.write_sql_type_for_dbt_convert_functions(&DataType::Decimal128(10, 2), &mut out)
++            .unwrap();
++        assert_eq!(out, "double");
++        let mut out = String::new();
++        ops.write_sql_type_for_dbt_convert_functions(&DataType::Decimal128(10, 0), &mut out)
++            .unwrap();
++        assert_eq!(out, "bigint");
++        let mut out = String::new();
++        ops.write_sql_type_for_dbt_convert_functions(&DataType::Float64, &mut out)
++            .unwrap();
++        assert_eq!(out, "double");
++    }
++    #[test]
++    fn starrocks_decimal_metadata_preserves_scale_and_normalizes_guard_digit() {
++        let field =
++            Field::new("d", DataType::Decimal256(40, 10), true).with_metadata(HashMap::from([
++                ("sql.database_type_name".to_string(), "DECIMAL".to_string()),
++                ("sql.precision".to_string(), "40".to_string()),
++                ("sql.scale".to_string(), "10".to_string()),
++            ]));
++        assert_eq!(
++            original_type_string(StarRocks, &field).as_deref(),
++            Some("DECIMAL(38, 10)")
++        );
++    }
+ }
+diff --git a/crates/dbt-adbc/src/driver.rs b/crates/dbt-adbc/src/driver.rs
+index 11529d2..42fbc1a 100644
+--- a/crates/dbt-adbc/src/driver.rs
++++ b/crates/dbt-adbc/src/driver.rs
+@@ -83,6 +83,8 @@ pub enum Backend {
+     ClickHouse,
+     /// Exasol driver implementation (ADBC).
+     Exasol,
++    /// StarRocks uses the MySQL-protocol ADBC driver.
++    StarRocks,
+     /// Generic ADBC driver implementation.
+     ///
+     /// This variant is fully dynamic and experimental. Features might not work reliably and fail
+@@ -115,6 +117,7 @@ impl fmt::Display for Backend {
+             Backend::Athena => write!(f, "Athena"),
+             Backend::ClickHouse => write!(f, "ClickHouse"),
+             Backend::Exasol => write!(f, "Exasol"),
++            Backend::StarRocks => write!(f, "StarRocks"),
+             Backend::Generic { library_name, .. } => write!(f, "Generic({library_name})"),
+         }
+     }
+@@ -136,6 +139,7 @@ impl Backend {
+             Backend::Athena => Some("adbc_driver_athena"),
+             Backend::ClickHouse => Some("adbc_clickhouse"),
+             Backend::Exasol => Some("adbc_driver_exasol"),
++            Backend::StarRocks => Some("adbc_driver_mysql"),
+             Backend::Generic { library_name, .. } => Some(library_name),
+         }
+     }
+@@ -402,7 +406,7 @@ impl AdbcDriver {
+                 }
+             }
+             // CDN strategy for non-CDN drivers: just fall back to the system strategy.
+-            (CdnCache | SystemThenCdnCache | Remote, Athena | Exasol) => System(None),
++            (CdnCache | SystemThenCdnCache | Remote, Athena | Exasol | StarRocks) => System(None),
+             // Generic drivers can only be loaded from a file, so fallback to the System strategy.
+             (CdnCache | SystemThenCdnCache | Remote, Generic { library_name, .. }) => {
+                 System(Some(library_name.to_string()))
+diff --git a/crates/dbt-adbc/src/install.rs b/crates/dbt-adbc/src/install.rs
+index 40cab4b..9b73263 100644
+--- a/crates/dbt-adbc/src/install.rs
++++ b/crates/dbt-adbc/src/install.rs
+@@ -2,6 +2,7 @@ use std::ffi::OsString;
+ use std::io::{Read as _, Write as _};
+ use std::path::{Path, PathBuf};
+ use std::result::Result;
++#[cfg(debug_assertions)]
+ use std::sync::OnceLock;
+ use std::time::Duration;
+ use std::{env, fmt, io};
+@@ -367,7 +368,7 @@ fn canonical_name_and_version(backend: Backend) -> (&'static str, &'static str)
+         Backend::LakeCompute => ("dbt", LAKE_COMPUTE_DRIVER_VERSION),
+         Backend::SQLServer => ("mssql", MSSQLSERVER_DRIVER_VERSION),
+         Backend::ClickHouse => ("clickhouse", CLICKHOUSE_DRIVER_VERSION),
+-        Backend::Athena | Backend::Exasol | Backend::Generic { .. } => {
++        Backend::Athena | Backend::Exasol | Backend::StarRocks | Backend::Generic { .. } => {
+             unreachable!("driver_parameters() called with backend={:?}", backend)
+         }
+     }
+diff --git a/crates/dbt-auth/src/lib.rs b/crates/dbt-auth/src/lib.rs
+index 8faea97..6bbb8d6 100644
+--- a/crates/dbt-auth/src/lib.rs
++++ b/crates/dbt-auth/src/lib.rs
+@@ -23,6 +23,7 @@ mod salesforce;
+ pub mod snowflake;
+ mod spark;
+ mod sqlserver;
++mod starrocks;
+ #[cfg(test)]
+ mod test_options;
+ 
+@@ -87,6 +88,7 @@ pub fn auth_for_backend_with_warnings(
+         Backend::ClickHouse => Box::new(clickhouse::ClickHouseAuth::new(warning_printer)),
+         Backend::Athena => Box::new(athena::AthenaAuth::new(warning_printer)),
+         Backend::Exasol => Box::new(exasol::ExasolAuth::new(warning_printer)),
++        Backend::StarRocks => Box::new(starrocks::StarRocksAuth::new(warning_printer)),
+         Backend::Generic { .. } => unimplemented!("generic backend authentication"),
+     }
+ }
+diff --git a/crates/dbt-auth/src/starrocks/mod.rs b/crates/dbt-auth/src/starrocks/mod.rs
+new file mode 100644
+index 0000000..0ace28d
+--- /dev/null
++++ b/crates/dbt-auth/src/starrocks/mod.rs
+@@ -0,0 +1,274 @@
++use crate::{AdapterConfig, Auth, AuthError, AuthWarningPrinter, auth_configure_pipeline};
++use database::Builder as DatabaseBuilder;
++use dbt_adbc::{Backend, database};
++use std::borrow::Cow;
++
++const DEFAULT_HOST: &str = "localhost";
++const DEFAULT_PORT: &str = "9030";
++const DEFAULT_USER: &str = "root";
++
++#[derive(Debug)]
++enum StarRocksAuthIR<'a> {
++    UserPass {
++        user: &'a str,
++        password: Cow<'a, str>,
++        host: &'a str,
++        port: Cow<'a, str>,
++        database: Option<&'a str>,
++        schema: Option<&'a str>,
++        charset: Option<&'a str>,
++        ssl_verify_cert: Option<bool>,
++        connect_timeout: Option<Cow<'a, str>>,
++        read_timeout: Option<Cow<'a, str>>,
++        write_timeout: Option<Cow<'a, str>>,
++    },
++}
++
++impl<'a> StarRocksAuthIR<'a> {
++    fn apply(
++        self,
++        mut builder: DatabaseBuilder,
++        _warning_printer: &dyn AuthWarningPrinter,
++    ) -> Result<DatabaseBuilder, AuthError> {
++        match self {
++            Self::UserPass {
++                user,
++                password,
++                host,
++                port,
++                database,
++                schema,
++                charset,
++                ssl_verify_cert,
++                connect_timeout,
++                read_timeout,
++                write_timeout,
++            } => {
++                let mut uri = format!("mysql://{host}:{port}");
++                let database = database.unwrap_or("default_catalog");
++                uri.push('/');
++                uri.push_str(database);
++                if let Some(schema) = schema {
++                    uri.push('.');
++                    uri.push_str(schema);
++                }
++                let mut params = Vec::new();
++                if let Some(charset) = charset {
++                    params.push(format!("charset={charset}"));
++                }
++                // Match v1 mysql-connector: TLS is on by default but unverified unless requested.
++                if ssl_verify_cert == Some(true) {
++                    params.push("tls=true".to_string());
++                } else {
++                    // preferred attempts TLS and permits plaintext fallback for non-TLS servers.
++                    params.push("tls=preferred".to_string());
++                }
++                for (name, value) in [
++                    ("timeout", connect_timeout),
++                    ("readTimeout", read_timeout),
++                    ("writeTimeout", write_timeout),
++                ] {
++                    if let Some(value) = value {
++                        let value = if value.chars().all(|c| c.is_ascii_digit()) {
++                            format!("{value}s")
++                        } else {
++                            value.to_string()
++                        };
++                        params.push(format!("{name}={value}"));
++                    }
++                }
++                if !params.is_empty() {
++                    uri.push('?');
++                    uri.push_str(&params.join("&"));
++                }
++                builder.with_parse_uri(uri)?;
++                builder.with_username(user);
++                builder.with_password(password.as_ref());
++            }
++        }
++        Ok(builder)
++    }
++}
++
++fn parse_auth<'a>(
++    config: &'a AdapterConfig,
++    _warning_printer: &dyn AuthWarningPrinter,
++) -> Result<StarRocksAuthIR<'a>, AuthError> {
++    if let (Some(database), Some(schema)) = (config.get_str("database"), config.get_str("schema")) {
++        if database != schema {
++            return Err(AuthError::config(
++                "StarRocks database must be omitted or equal schema",
++            ));
++        }
++    }
++    for key in ["ssl_ca", "ssl_cert", "ssl_key"] {
++        if config.get_str(key).is_some_and(|v| !v.is_empty()) {
++            return Err(AuthError::config(format!(
++                "StarRocks {key} is not supported by the MySQL ADBC driver; use SSL_CERT_FILE or system trust"
++            )));
++        }
++    }
++    if config
++        .get_str("auth_plugin")
++        .is_some_and(|v| !v.is_empty() && v != "mysql_native_password")
++    {
++        return Err(AuthError::config(
++            "StarRocks auth_plugin is not supported by the MySQL ADBC password path",
++        ));
++    }
++    if config
++        .get_str("openid_token_file")
++        .is_some_and(|v| !v.is_empty())
++    {
++        return Err(AuthError::config(
++            "StarRocks openid_token_file is not supported by the MySQL ADBC password path",
++        ));
++    }
++    if config
++        .get_string("ssl_verify_identity")
++        .is_some_and(|v| v == "false")
++    {
++        return Err(AuthError::config(
++            "StarRocks ssl_verify_identity=false is not supported by the MySQL ADBC driver",
++        ));
++    }
++    Ok(StarRocksAuthIR::UserPass {
++        user: config.get_str("user").unwrap_or(DEFAULT_USER),
++        password: config.get_string("password").unwrap_or(Cow::Borrowed("")),
++        host: config.get_str("host").unwrap_or(DEFAULT_HOST),
++        port: config
++            .get_string("port")
++            .unwrap_or(Cow::Borrowed(DEFAULT_PORT)),
++        database: config.get_str("catalog"),
++        schema: config.get_str("schema"),
++        charset: config.get_str("charset"),
++        ssl_verify_cert: config
++            .get_string("ssl_verify_cert")
++            .and_then(|v| v.parse().ok()),
++        connect_timeout: config.get_string("connect_timeout"),
++        read_timeout: config.get_string("read_timeout"),
++        write_timeout: config.get_string("write_timeout"),
++    })
++}
++
++fn apply_connection_args(
++    _config: &AdapterConfig,
++    builder: DatabaseBuilder,
++    _warning_printer: &dyn AuthWarningPrinter,
++) -> Result<DatabaseBuilder, AuthError> {
++    Ok(builder)
++}
++
++pub struct StarRocksAuth {
++    pub warning_printer: Box<dyn AuthWarningPrinter>,
++}
++
++impl StarRocksAuth {
++    pub fn new(warning_printer: Box<dyn AuthWarningPrinter>) -> Self {
++        Self { warning_printer }
++    }
++}
++
++impl Auth for StarRocksAuth {
++    fn backend(&self) -> Backend {
++        Backend::StarRocks
++    }
++
++    fn configure(&self, config: &AdapterConfig) -> Result<database::Builder, AuthError> {
++        auth_configure_pipeline!(self, &config, parse_auth, apply_connection_args)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::test_options::{option_str_value, uri_value};
++    use adbc_core::options::OptionDatabase;
++    use dbt_test_primitives::assert_contains;
++    use dbt_yaml::Mapping;
++
++    #[test]
++    fn defaults_use_mysql_protocol_and_starrocks_port() {
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(Mapping::new()))
++            .expect("configure");
++        assert_contains!(
++            &uri_value(&builder),
++            "mysql://localhost:9030/default_catalog"
++        );
++        assert_contains!(&uri_value(&builder), "tls=preferred");
++        let username = builder.clone().into_iter().find_map(|(k, v)| {
++            matches!(k, OptionDatabase::Username).then(|| option_str_value(&v).to_string())
++        });
++        assert_eq!(username.as_deref(), Some("root"));
++    }
++
++    #[test]
++    fn custom_connection_options_are_forwarded() {
++        let config = Mapping::from_iter([
++            ("host".into(), "sr.example.test".into()),
++            ("port".into(), "9031".into()),
++            ("user".into(), "analytics".into()),
++            ("password".into(), "secret".into()),
++            ("database".into(), "analytics".into()),
++            ("catalog".into(), "iceberg_catalog".into()),
++            ("schema".into(), "analytics".into()),
++            ("charset".into(), "utf8mb4".into()),
++            ("connect_timeout".into(), "10".into()),
++            ("read_timeout".into(), "11".into()),
++            ("write_timeout".into(), "12".into()),
++        ]);
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(config))
++            .expect("configure");
++        let uri = uri_value(&builder);
++        assert_contains!(
++            &uri,
++            "mysql://sr.example.test:9031/iceberg_catalog.analytics"
++        );
++        assert_contains!(&uri, "charset=utf8mb4");
++        let username = builder.clone().into_iter().find_map(|(k, v)| {
++            matches!(k, OptionDatabase::Username).then(|| option_str_value(&v).to_string())
++        });
++        assert_eq!(username.as_deref(), Some("analytics"));
++        assert_contains!(&uri, "timeout=10s");
++        assert_contains!(&uri, "readTimeout=11s");
++        assert_contains!(&uri, "writeTimeout=12s");
++    }
++    #[test]
++    fn verified_tls_uses_true_instead_of_preferred() {
++        let config = Mapping::from_iter([("ssl_verify_cert".into(), true.into())]);
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(config))
++            .expect("configure");
++        assert_contains!(&uri_value(&builder), "tls=true");
++    }
++    #[test]
++    fn database_alias_must_equal_schema() {
++        let config = Mapping::from_iter([
++            ("database".into(), "other".into()),
++            ("schema".into(), "analytics".into()),
++        ]);
++        assert!(
++            StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++                .configure(&AdapterConfig::new(config))
++                .is_err()
++        );
++    }
++    #[test]
++    fn timeout_durations_preserve_existing_units() {
++        let config = Mapping::from_iter([
++            ("connect_timeout".into(), "1s".into()),
++            ("read_timeout".into(), "500ms".into()),
++            ("write_timeout".into(), "1m".into()),
++        ]);
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(config))
++            .expect("configure");
++        let uri = uri_value(&builder);
++        assert_contains!(&uri, "timeout=1s");
++        assert_contains!(&uri, "readTimeout=500ms");
++        assert_contains!(&uri, "writeTimeout=1m");
++        assert!(!uri.contains("1ss"));
++    }
++}
+diff --git a/crates/dbt-df-providers/src/seed_io.rs b/crates/dbt-df-providers/src/seed_io.rs
+index 8a1d459..9e521bc 100644
+--- a/crates/dbt-df-providers/src/seed_io.rs
++++ b/crates/dbt-df-providers/src/seed_io.rs
+@@ -232,7 +232,9 @@ pub fn infer_seed_column_name_strategy(
+             | AdapterType::Spark
+             | AdapterType::Fabric,
+         ) => InferColumnNameStrategy::Verbatim,
+-        (false, AdapterType::ClickHouse) => InferColumnNameStrategy::Verbatim,
++        (false, AdapterType::ClickHouse | AdapterType::StarRocks) => {
++            InferColumnNameStrategy::Verbatim
++        }
+         (false, AdapterType::Exasol) => InferColumnNameStrategy::Uppercase,
+         (false, AdapterType::Starburst) => todo!("Starburst"),
+         (false, AdapterType::Athena) => todo!("Athena"),
+diff --git a/crates/dbt-init/src/profile_setup.rs b/crates/dbt-init/src/profile_setup.rs
+index 9bd210b..6707ae3 100644
+--- a/crates/dbt-init/src/profile_setup.rs
++++ b/crates/dbt-init/src/profile_setup.rs
+@@ -409,6 +409,12 @@ impl ProfileSetup {
+                 };
+                 DbConfig::Exasol(setup_exasol_profile(exasol_config.map(Box::as_ref))?)
+             }
++            AdapterType::StarRocks => {
++                return Err(fs_err!(
++                    ErrorCode::Generic,
++                    "StarRocks interactive profile setup is not yet implemented; create profiles.yml manually."
++                ));
++            }
+             AdapterType::Starburst => todo!("Starburst"),
+             AdapterType::Athena => todo!("Athena"),
+             AdapterType::Trino => todo!("Trino"),
+diff --git a/crates/dbt-schemas/src/dbt_types.rs b/crates/dbt-schemas/src/dbt_types.rs
+index dcdb0f4..e984b07 100644
+--- a/crates/dbt-schemas/src/dbt_types.rs
++++ b/crates/dbt-schemas/src/dbt_types.rs
+@@ -53,6 +53,12 @@ impl RelationType {
+                 "FUNCTION" | "AGGREGATE FUNCTION" => RelationType::Function,
+                 _ => panic!("unknown table type: {type_string}"),
+             },
++            AdapterType::StarRocks => match type_string.to_uppercase().as_str() {
++                "TABLE" | "BASE TABLE" => RelationType::Table,
++                "VIEW" => RelationType::View,
++                "MATERIALIZED VIEW" | "MATERIALIZED_VIEW" => RelationType::MaterializedView,
++                _ => RelationType::External,
++            },
+             // https://docs.databricks.com/aws/en/sql/language-manual/information-schema/tables#table-types
+             AdapterType::Databricks => match type_string.to_uppercase().as_str() {
+                 "TABLE" => RelationType::Table,
+@@ -219,4 +225,19 @@ mod tests {
+             );
+         }
+     }
++    #[test]
++    fn starrocks_relation_types_include_materialized_views() {
++        assert_eq!(
++            RelationType::from_adapter_type(AdapterType::StarRocks, "TABLE"),
++            RelationType::Table
++        );
++        assert_eq!(
++            RelationType::from_adapter_type(AdapterType::StarRocks, "VIEW"),
++            RelationType::View
++        );
++        assert_eq!(
++            RelationType::from_adapter_type(AdapterType::StarRocks, "MATERIALIZED VIEW"),
++            RelationType::MaterializedView
++        );
++    }
+ }
+diff --git a/crates/dbt-schemas/src/schemas/profiles.rs b/crates/dbt-schemas/src/schemas/profiles.rs
+index df3c1fb..bca663a 100644
+--- a/crates/dbt-schemas/src/schemas/profiles.rs
++++ b/crates/dbt-schemas/src/schemas/profiles.rs
+@@ -85,7 +85,7 @@ pub enum DbConfig {
+     // Fal,
+     // Decodable,
+     // Upsolver,
+-    // Starrocks,
++    StarRocks(Box<StarRocksDbConfig>),
+ }
+ 
+ macro_rules! impl_from_db_config {
+@@ -108,6 +108,7 @@ impl_from_db_config!(Databricks, DatabricksDbConfig);
+ impl_from_db_config!(DuckDB, DuckDbConfig);
+ impl_from_db_config!(Fabric, FabricDbConfig);
+ impl_from_db_config!(Exasol, ExasolDbConfig);
++impl_from_db_config!(StarRocks, StarRocksDbConfig);
+ impl_from_db_config!(ClickHouse, ClickHouseDbConfig);
+ 
+ /// Resolves BigQuery's `compute_region` / legacy `dataproc_region` alias in a raw profiles.yml
+@@ -163,6 +164,7 @@ impl DbConfig {
+             DbConfig::Spark(config) => config.host.as_deref(),
+             DbConfig::Fabric(config) => config.host.as_deref(),
+             DbConfig::Exasol(config) => config.host.as_deref(),
++            DbConfig::StarRocks(config) => config.host.as_deref(),
+             DbConfig::ClickHouse(config) => config.host.as_deref(),
+         }
+     }
+@@ -333,6 +335,28 @@ impl DbConfig {
+                 "trust_cert",
+                 "api_url",
+             ],
++            AdapterType::StarRocks => &[
++                "host",
++                "port",
++                "user",
++                "username",
++                "password",
++                "database",
++                "catalog",
++                "schema",
++                "ssl_ca",
++                "ssl_cert",
++                "ssl_key",
++                "ssl_verify_cert",
++                "ssl_verify_identity",
++                "auth_plugin",
++                "openid_token_file",
++                "connect_timeout",
++                "read_timeout",
++                "write_timeout",
++                "charset",
++                "threads",
++            ],
+             AdapterType::Exasol => &[
+                 "host",
+                 "port",
+@@ -407,6 +431,7 @@ impl DbConfig {
+             DbConfig::DuckDB(config) => dbt_yaml::to_value(config),
+             DbConfig::LakeCompute(config) => dbt_yaml::to_value(config),
+             DbConfig::Exasol(config) => dbt_yaml::to_value(config),
++            DbConfig::StarRocks(config) => dbt_yaml::to_value(config),
+             DbConfig::ClickHouse(config) => dbt_yaml::to_value(config),
+         }
+     }
+@@ -425,6 +450,7 @@ impl DbConfig {
+             DbConfig::Spark(..) => AdapterType::Spark,
+             DbConfig::Fabric(..) => AdapterType::Fabric,
+             DbConfig::Exasol(..) => AdapterType::Exasol,
++            DbConfig::StarRocks(..) => AdapterType::StarRocks,
+             DbConfig::ClickHouse(..) => AdapterType::ClickHouse,
+             DbConfig::LakeCompute(..) => AdapterType::LakeCompute,
+         }
+@@ -444,6 +470,7 @@ impl DbConfig {
+             DbConfig::Spark(_) => None,
+             DbConfig::Fabric(config) => config.database.as_ref(),
+             DbConfig::Exasol(config) => config.database.as_ref(),
++            DbConfig::StarRocks(config) => config.catalog.as_ref(),
+             DbConfig::ClickHouse(config) => config.database.as_ref(),
+             DbConfig::LakeCompute(config) => config.database.as_ref(),
+         }
+@@ -485,6 +512,7 @@ impl DbConfig {
+             DbConfig::Salesforce(_) => None,
+             DbConfig::Fabric(config) => config.schema.as_ref(),
+             DbConfig::Exasol(config) => config.schema.as_ref(),
++            DbConfig::StarRocks(config) => config.schema.as_ref(),
+             DbConfig::ClickHouse(config) => config.schema.as_ref(),
+         }
+     }
+@@ -503,6 +531,7 @@ impl DbConfig {
+             DbConfig::Spark(_) => None,
+             DbConfig::Fabric(_) => None,
+             DbConfig::Exasol(config) => config.threads.as_ref(),
++            DbConfig::StarRocks(config) => config.threads.as_ref(),
+             DbConfig::ClickHouse(config) => config.threads.as_ref(),
+             DbConfig::LakeCompute(config) => config.threads.as_ref(),
+         }
+@@ -522,6 +551,7 @@ impl DbConfig {
+             DbConfig::Spark(_) => (),
+             DbConfig::Fabric(_) => (),
+             DbConfig::Exasol(config) => config.threads = threads,
++            DbConfig::StarRocks(config) => config.threads = threads,
+             DbConfig::ClickHouse(config) => config.threads = threads,
+             DbConfig::LakeCompute(config) => config.threads = threads,
+         }
+@@ -1361,6 +1391,55 @@ pub struct FabricDbConfig {
+     pub api_url: Option<String>, // default = "https://api.fabric.microsoft.com/v1"
+ }
+ 
++fn default_starrocks_catalog() -> Option<String> {
++    Some("default_catalog".to_string())
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, DbtSchema)]
++pub struct StarRocksDbConfig {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub host: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub port: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none", alias = "username")]
++    pub user: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none", alias = "pass")]
++    pub password: Option<String>,
++    #[serde(
++        default = "default_starrocks_catalog",
++        skip_serializing_if = "Option::is_none"
++    )]
++    pub catalog: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub database: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub schema: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub ssl_ca: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub ssl_cert: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub ssl_key: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub ssl_verify_cert: Option<bool>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub ssl_verify_identity: Option<bool>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub auth_plugin: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub openid_token_file: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub connect_timeout: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub read_timeout: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub write_timeout: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub charset: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub threads: Option<StringOrInteger>,
++}
++
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, DbtSchema, Merge)]
+ #[merge(strategy = merge_strategies_extend::overwrite_option)]
+ #[serde(rename_all = "snake_case")]
+@@ -1622,6 +1701,7 @@ pub enum TargetContext {
+     Spark(SparkTargetEnv),
+     Fabric(FabricTargetEnv),
+     Exasol(ExasolTargetEnv),
++    StarRocks(StarRocksTargetEnv),
+     ClickHouse(ClickHouseTargetEnv),
+     // Add other variants as needed
+ }
+@@ -1799,6 +1879,18 @@ pub struct FabricTargetEnv {
+     // TODO: ...
+ }
+ 
++#[derive(Serialize, DbtSchema)]
++#[serde(rename_all = "snake_case")]
++pub struct StarRocksTargetEnv {
++    pub catalog: String,
++    pub host: Option<String>,
++    pub port: Option<StringOrInteger>,
++    pub user: Option<String>,
++    pub database: Option<String>,
++    pub charset: Option<String>,
++    pub __common__: CommonTargetContext,
++}
++
+ #[derive(Serialize, DbtSchema)]
+ #[serde(rename_all = "snake_case")]
+ pub struct ExasolTargetEnv {
+@@ -2219,6 +2311,32 @@ impl TryFrom<DbConfig> for TargetContext {
+                     authentication,
+                 }))
+             }
++            DbConfig::StarRocks(config) => {
++                if config.database.is_some() && config.database != config.schema {
++                    return Err(missing("database must equal schema on StarRocks"));
++                }
++                Ok(TargetContext::StarRocks(StarRocksTargetEnv {
++                    catalog: config
++                        .catalog
++                        .clone()
++                        .unwrap_or_else(|| "default_catalog".to_string()),
++                    host: config.host.clone(),
++                    port: config.port.clone(),
++                    user: config.user.clone(),
++                    database: config.database.clone(),
++                    charset: config.charset.clone(),
++                    __common__: CommonTargetContext {
++                        database: config
++                            .catalog
++                            .clone()
++                            .or_else(|| config.database.clone())
++                            .unwrap_or_else(|| "default_catalog".to_string()),
++                        schema: config.schema.ok_or_else(|| missing("schema"))?,
++                        type_: adapter_type,
++                        threads: None,
++                    },
++                }))
++            }
+             DbConfig::Exasol(config) => Ok(TargetContext::Exasol(ExasolTargetEnv {
+                 host: config.host.clone(),
+                 user: config.user.clone(),
+@@ -3065,4 +3183,41 @@ threads: 8
+         assert_eq!(config.get_database(), None);
+         assert_eq!(config.get_database_or_default(), "");
+     }
++    #[test]
++    fn starrocks_target_catalog_defaults_and_database_alias_is_validated() {
++        let config: StarRocksDbConfig = dbt_yaml::from_str(
++            "schema: analytics
++",
++        )
++        .unwrap();
++        let db = DbConfig::StarRocks(Box::new(config.clone()));
++        assert_eq!(
++            db.get_database().map(String::as_str),
++            Some("default_catalog")
++        );
++        let TargetContext::StarRocks(target) = TargetContext::try_from(db).unwrap() else {
++            panic!("wrong target");
++        };
++        assert_eq!(target.catalog, "default_catalog");
++        assert_eq!(target.__common__.database, "default_catalog");
++
++        let external = StarRocksDbConfig {
++            catalog: Some("iceberg_catalog".to_string()),
++            schema: Some("analytics".to_string()),
++            ..Default::default()
++        };
++        let TargetContext::StarRocks(target) =
++            TargetContext::try_from(DbConfig::StarRocks(Box::new(external))).unwrap()
++        else {
++            panic!("wrong target");
++        };
++        assert_eq!(target.catalog, "iceberg_catalog");
++
++        let mismatch = StarRocksDbConfig {
++            database: Some("other".to_string()),
++            schema: Some("analytics".to_string()),
++            ..Default::default()
++        };
++        assert!(TargetContext::try_from(DbConfig::StarRocks(Box::new(mismatch))).is_err());
++    }
+ }
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/common.rs b/crates/dbt-schemas/src/schemas/project/configs/common.rs
+index 7786e8a..69c8f62 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/common.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/common.rs
+@@ -425,6 +425,30 @@ pub struct WarehouseSpecificNodeConfig {
+     #[warehouse(valid(Model))]
+     pub repopulate_from_mvs_on_full_refresh: Option<bool>,
+ 
++    // StarRocks
++    #[serde(default, skip_serializing_if = "IndexesConfig::is_none")]
++    #[warehouse(valid(Model, Seed, Snapshot))]
++    pub indexs: IndexesConfig,
++    #[serde(default, deserialize_with = "bool_or_string_bool")]
++    #[warehouse(valid(Model))]
++    pub microbatch_use_dynamic_overwrite: Option<bool>,
++    #[warehouse(valid(Model, Seed, Snapshot))]
++    pub keys: Option<StringOrArrayOfStrings>,
++    #[warehouse(valid(Model, Seed, Snapshot))]
++    pub partition_by_init: Option<StringOrArrayOfStrings>,
++    #[warehouse(valid(Model, Seed, Snapshot))]
++    pub distributed_by: Option<StringOrArrayOfStrings>,
++    #[warehouse(valid(Model, Seed, Snapshot))]
++    pub properties: Option<BTreeMap<String, YmlValue>>,
++    #[warehouse(valid(Model, Seed, Snapshot))]
++    pub partition_type: Option<String>,
++    #[warehouse(valid(Model))]
++    pub refresh_method: Option<String>,
++    #[warehouse(valid(Model))]
++    pub on_table_exists: Option<String>,
++    #[warehouse(valid(Model))]
++    pub on_view_exists: Option<String>,
++
+     // Exasol
+     // Key names match the Python dbt-exasol adapter so existing projects
+     // migrate without config changes. Snapshots share Exasol table creation with models.
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/data_test_config.rs b/crates/dbt-schemas/src/schemas/project/configs/data_test_config.rs
+index 58f5186..b36efa1 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/data_test_config.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/data_test_config.rs
+@@ -518,6 +518,16 @@ impl From<ProjectDataTestConfig> for DataTestConfig {
+             state: config.state,
+             // Initialize adapter specific configs with values from flattened fields
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: IndexesConfig::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 description: None, // Not applicable for data tests
+                 adapter_properties: config.adapter_properties,
+                 external_volume: config.external_volume,
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/model_config.rs b/crates/dbt-schemas/src/schemas/project/configs/model_config.rs
+index 26fc0ce..898879b 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/model_config.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/model_config.rs
+@@ -1033,6 +1033,16 @@ impl From<ProjectModelConfig> for ModelConfig {
+             classifiers: Classifiers(config.classifiers.into_inner()),
+             unique_key: config.unique_key,
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: Default::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 description: config.description,
+                 adapter_properties: config.adapter_properties,
+                 external_volume: config.external_volume,
+@@ -2258,6 +2268,16 @@ __additional_properties__: {}
+     fn test_skip_optimize_inherits_from_parent_model_config() {
+         let parent = ModelConfig {
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: Default::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 skip_optimize: Some(true),
+                 ..Default::default()
+             },
+@@ -2273,6 +2293,16 @@ __additional_properties__: {}
+ 
+         let mut overridden = ModelConfig {
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: Default::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 skip_optimize: Some(false),
+                 ..Default::default()
+             },
+@@ -3127,4 +3157,31 @@ __additional_properties__: {}
+             assert_eq!(table_format, None);
+         }
+     }
++    #[test]
++    fn starrocks_typed_configs_accept_legacy_indexs() {
++        let config: ModelConfig = dbt_yaml::from_str(
++            "__warehouse_specific_config__:
++  indexs:
++    - columns: [id]
++  keys: [id]
++  partition_by_init: [dt]
++  distributed_by: [id]
++  properties: {replication_num: 1}
++  microbatch_use_dynamic_overwrite: true
++",
++        )
++        .unwrap();
++        assert_eq!(
++            config.__warehouse_specific_config__.keys,
++            Some(StringOrArrayOfStrings::ArrayOfStrings(vec![
++                "id".to_string()
++            ]))
++        );
++        assert_eq!(
++            config
++                .__warehouse_specific_config__
++                .microbatch_use_dynamic_overwrite,
++            Some(true)
++        );
++    }
+ }
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/seed_config.rs b/crates/dbt-schemas/src/schemas/project/configs/seed_config.rs
+index 9ddae7d..4b015fe 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/seed_config.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/seed_config.rs
+@@ -501,6 +501,16 @@ impl From<ProjectSeedConfig> for SeedConfig {
+             quoting: config.quoting,
+             materialized: Some(DbtMaterialization::Seed),
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: IndexesConfig::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 description: None, // Only for BigQuery models
+                 adapter_properties: config.adapter_properties,
+                 external_volume: config.external_volume,
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/snapshot_config.rs b/crates/dbt-schemas/src/schemas/project/configs/snapshot_config.rs
+index 33570ec..be7c693 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/snapshot_config.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/snapshot_config.rs
+@@ -727,6 +727,16 @@ impl From<ProjectSnapshotConfig> for SnapshotConfig {
+             sync: config.sync,
+             state: config.state,
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: IndexesConfig::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 description: None, // Only for Bigquery models
+                 adapter_properties: config.adapter_properties,
+                 external_volume: config.external_volume,
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/source_config.rs b/crates/dbt-schemas/src/schemas/project/configs/source_config.rs
+index cbe0196..a70e16f 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/source_config.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/source_config.rs
+@@ -358,6 +358,16 @@ impl From<ProjectSourceConfig> for SourceConfig {
+             external_location: config.external_location,
+             formatter: config.formatter,
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: IndexesConfig::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 description: None, // Only for Bigquery Models
+                 adapter_properties: None,
+                 external_volume: None,
+diff --git a/crates/dbt-schemas/src/schemas/project/configs/unit_test_config.rs b/crates/dbt-schemas/src/schemas/project/configs/unit_test_config.rs
+index 986f332..f897158 100644
+--- a/crates/dbt-schemas/src/schemas/project/configs/unit_test_config.rs
++++ b/crates/dbt-schemas/src/schemas/project/configs/unit_test_config.rs
+@@ -400,6 +400,16 @@ impl From<ProjectUnitTestConfig> for UnitTestConfig {
+             meta: config.meta,
+             tags: Tags(config.tags),
+             __warehouse_specific_config__: WarehouseSpecificNodeConfig {
++                keys: None,
++                partition_by_init: None,
++                distributed_by: None,
++                properties: None,
++                indexs: IndexesConfig::default(),
++                microbatch_use_dynamic_overwrite: None,
++                partition_type: None,
++                refresh_method: None,
++                on_table_exists: None,
++                on_view_exists: None,
+                 description: None, // Only for Bigquery Models
+                 adapter_properties: config.adapter_properties,
+                 external_volume: config.external_volume,
+diff --git a/crates/dbt-schemas/src/schemas/relations/base.rs b/crates/dbt-schemas/src/schemas/relations/base.rs
+index dd46de9..a806149 100644
+--- a/crates/dbt-schemas/src/schemas/relations/base.rs
++++ b/crates/dbt-schemas/src/schemas/relations/base.rs
+@@ -572,6 +572,10 @@ pub trait BaseRelation: BaseRelationProperties + Any + Send + Sync + fmt::Debug
+             ),
+             // ClickHouse: parseDateTime64BestEffort preserves sub-second boundaries
+             // for DateTime64 event-time columns.
++            AdapterType::StarRocks => (
++                start.map(|start| format!("{event_time} >= '{start}'")),
++                end.map(|end| format!("{event_time} < '{end}'")),
++            ),
+             AdapterType::ClickHouse => (
+                 start.map(|start| {
+                     format!("{event_time} >= parseDateTime64BestEffort('{start}', 9)")
+diff --git a/crates/dbt-tasks-sa/src/sql/dialect.rs b/crates/dbt-tasks-sa/src/sql/dialect.rs
+index b3b91ce..0ed89bf 100644
+--- a/crates/dbt-tasks-sa/src/sql/dialect.rs
++++ b/crates/dbt-tasks-sa/src/sql/dialect.rs
+@@ -35,6 +35,7 @@ pub fn sqlparser_dialect_for(adapter_type: AdapterType) -> &'static dyn Dialect
+         ClickHouse => &CLICKHOUSE,
+         // No close sqlparser match — generic SQL tokenizer is permissive enough
+         // for statement splitting.
+-        Trino | Athena | Starburst | Datafusion | Dremio | Oracle | Salesforce | Exasol => &GENERIC,
++        Trino | Athena | Starburst | Datafusion | Dremio | Oracle | Salesforce | Exasol
++        | StarRocks => &GENERIC,
+     }
+ }

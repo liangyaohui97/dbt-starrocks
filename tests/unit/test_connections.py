@@ -4,7 +4,13 @@ Unit tests for connection helpers in dbt.adapters.starrocks.connections.
 import pytest
 from mysql.connector.constants import FieldType
 
-from dbt.adapters.starrocks.connections import StarRocksConnectionManager, _parse_version
+import dbt_common.exceptions
+
+from dbt.adapters.starrocks.connections import (
+    StarRocksConnectionManager,
+    StarRocksCredentials,
+    _parse_version,
+)
 
 
 
@@ -61,3 +67,47 @@ DEFAULT = (999, 999, 999)
 )
 def test_parse_version(raw, expected):
     assert _parse_version(raw) == expected
+
+
+def test_credentials_validate_database_schema_alias():
+    with pytest.raises(dbt_common.exceptions.DbtRuntimeError, match="database must be omitted"):
+        StarRocksCredentials(database="other", schema="analytics")
+
+
+def test_credentials_allow_matching_database_schema_alias():
+    credentials = StarRocksCredentials(database="analytics", schema="analytics")
+    assert credentials.database == credentials.schema == "analytics"
+
+
+@pytest.mark.parametrize("configured_version", [None, "", "   "])
+def test_blank_version_is_auto_detected(monkeypatch, configured_version):
+    class Cursor:
+        def execute(self, sql):
+            assert sql == "select current_version()"
+
+        def fetchone(self):
+            return ("4.1.7-deadbeef",)
+
+    class Handle:
+        def cursor(self):
+            return Cursor()
+
+    monkeypatch.setattr(
+        "dbt.adapters.starrocks.connections.mysql.connector.connect",
+        lambda **kwargs: Handle(),
+    )
+    connection = type("Connection", (), {})()
+    connection.state = "init"
+    connection.handle = None
+    connection.credentials = StarRocksCredentials(
+        host="localhost",
+        port=9030,
+        schema="analytics",
+        username="root",
+        password="",
+        version=configured_version,
+    )
+
+    StarRocksConnectionManager.open(connection)
+
+    assert connection.starrocks_version == (4, 1, 7)

@@ -1,0 +1,1604 @@
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/dbt_project.yml
+@@ -0,0 +1,19 @@
++# Copyright 2021-present StarRocks, Inc. All rights reserved.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https:#www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++name: dbt_starrocks
++version: 1.0.0
++config-version: 2
++
++macro-paths: ["macros"]
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/columns.sql
+@@ -0,0 +1,54 @@
++{# StarRocks column introspection for dbt Core v2. #}
++
++-- funcsign: (relation) -> list[api.column]
++{% macro starrocks__get_columns_in_relation(relation) -%}
++  {# An unqualified information_schema resolves in the session's current catalog. #}
++  {%- set catalog = starrocks__external_catalog(relation.database) -%}
++  {%- set information_schema = ('`' ~ catalog ~ '`.information_schema') if catalog is not none else 'information_schema' -%}
++  {% call statement('get_columns_in_relation', fetch_result=True) %}
++    select
++        column_name,
++        data_type,
++        character_maximum_length,
++        numeric_precision,
++        numeric_scale
++    from {{ information_schema }}.columns
++    where table_name = '{{ relation.identifier }}'
++      {% if relation.schema %}
++      and table_schema = '{{ relation.schema }}'
++      {% endif %}
++    order by ordinal_position
++  {% endcall %}
++
++  {% set table = load_result('get_columns_in_relation').table %}
++  {% if not table.rows %}
++    {{ return([]) }}
++  {% endif %}
++
++  {# information_schema reports complex types as array/struct/map. DESCRIBE has
++     the full StarRocks type (including element and field types). Keep the
++     replacement in Jinja: Core v2 Relation objects do not expose the v1
++     init_type_map/get_type_by_desc Python methods. #}
++  {% call statement('desc_columns_in_relation', fetch_result=True) %}
++    desc {{ relation }}
++  {% endcall %}
++  {% set desc_table = load_result('desc_columns_in_relation').table %}
++  {{ return(starrocks__sql_convert_columns_in_relation(relation, table, desc_table)) }}
++{%- endmacro %}
++
++-- funcsign: (relation, agate_table, agate_table) -> list[api.column]
++{% macro starrocks__sql_convert_columns_in_relation(relation, table, desc_table) -%}
++  {% set columns = [] %}
++  {% for row in table %}
++    {% set ns = namespace(dtype=row[1]) %}
++    {% if row[1] in ['array', 'struct', 'map'] %}
++      {% for desc_row in desc_table %}
++        {% if desc_row[0] == row[0] %}
++          {% set ns.dtype = desc_row[1] %}
++        {% endif %}
++      {% endfor %}
++    {% endif %}
++    {% do columns.append(api.Column(row[0], ns.dtype, row[2], row[3], row[4])) %}
++  {% endfor %}
++  {{ return(columns) }}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/freshness.sql
+@@ -0,0 +1,20 @@
++/*
++ * Copyright 2021-present StarRocks, Inc. All rights reserved.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     https:*www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++-- funcsign: () -> string
++{% macro starrocks__current_timestamp() -%}
++  current_timestamp()
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/metadata.sql
+@@ -0,0 +1,183 @@
++{# StarRocks metadata macros for dbt Core v2. #}
++
++-- funcsign: (relation) -> list[relation]
++{% macro starrocks__list_relations_without_caching(schema_relation) -%}
++  {%- set catalog = starrocks__external_catalog(schema_relation.database) -%}
++  {% call statement('list_relations_without_caching', fetch_result=True) %}
++    {%- if catalog is not none %}
++    select
++      '{{ catalog }}' as "database",
++      tbl.table_name as name,
++      tbl.table_schema as "schema",
++      case
++        when tbl.table_type in ('BASE TABLE', 'TABLE') then 'table'
++        when tbl.table_type = 'VIEW' then 'view'
++        when tbl.table_type = 'MATERIALIZED VIEW' then 'materialized_view'
++        when tbl.table_type = 'SYSTEM VIEW' then 'system_view'
++        else 'unknown'
++      end as table_type
++    from `{{ catalog }}`.information_schema.tables tbl
++    where tbl.table_schema = '{{ schema_relation.schema }}'
++    {%- else %}
++    select
++      null as "database",
++      tbl.table_name as name,
++      tbl.table_schema as "schema",
++      case
++        when tbl.table_type in ('BASE TABLE', 'TABLE') then 'table'
++        when tbl.table_type = 'VIEW' and mv.table_name is null then 'view'
++        when tbl.table_type = 'VIEW' and mv.table_name is not null then 'materialized_view'
++        when tbl.table_type = 'SYSTEM VIEW' then 'system_view'
++        else 'unknown'
++      end as table_type
++    from information_schema.tables tbl
++    left join default_catalog.information_schema.materialized_views mv
++      on tbl.table_schema = mv.table_schema
++      and tbl.table_name = mv.table_name
++    where tbl.table_schema = '{{ schema_relation.schema }}'
++    {%- endif %}
++  {% endcall %}
++  {{ return(load_result('list_relations_without_caching').table) }}
++{%- endmacro %}
++
++-- funcsign: (relation, list[string]) -> agate_table
++{% macro starrocks__get_catalog(information_schema, schemas) -%}
++  {{ return(starrocks__get_catalog_for_filter(information_schema, starrocks__catalog_schemas_filter(schemas))) }}
++{%- endmacro %}
++
++-- funcsign: (relation, list[relation]) -> agate_table
++{% macro starrocks__get_catalog_relations(information_schema, relations) -%}
++  {{ return(starrocks__get_catalog_for_filter(information_schema, starrocks__catalog_relations_filter(relations))) }}
++{%- endmacro %}
++
++-- funcsign: (relation) -> agate_table
++{% macro starrocks__get_catalog_for_single_relation(relation) -%}
++  {% set information_schema = api.Relation.create(
++      database=relation.database,
++      schema='information_schema',
++      identifier=none,
++      type=none
++  ) %}
++  {{ return(starrocks__get_catalog_relations(information_schema, [relation])) }}
++{%- endmacro %}
++
++-- funcsign: (relation, string) -> agate_table
++{% macro starrocks__get_catalog_for_filter(information_schema, where_clause) -%}
++  {%- set catalog = starrocks__external_catalog(information_schema.database) -%}
++  {%- set schema_name = starrocks__information_schema(catalog) -%}
++  {%- set database_value = ("'" ~ catalog ~ "'") if catalog is not none else 'null' -%}
++  {%- set query -%}
++    with tables as (
++      select
++        {{ database_value }} as "table_database",
++        table_schema,
++        table_name,
++        case
++          when table_type in ('BASE TABLE', 'TABLE') then 'table'
++          when table_type = 'VIEW' then 'view'
++          else table_type
++        end as table_type,
++        null as table_owner
++      from {{ schema_name }}.tables
++      {{ where_clause }}
++    ),
++    columns as (
++      select
++        {{ database_value }} as "table_database",
++        table_schema as "table_schema",
++        table_name as "table_name",
++        null as table_comment,
++        column_name as "column_name",
++        ordinal_position as "column_index",
++        data_type as "column_type",
++        null as column_comment
++      from {{ schema_name }}.columns
++      {{ where_clause }}
++    )
++    select
++        columns.table_database,
++        columns.table_schema,
++        columns.table_name,
++        tables.table_type,
++        columns.table_comment,
++        tables.table_owner,
++        columns.column_name,
++        columns.column_index,
++        columns.column_type,
++        columns.column_comment
++    from tables
++    join columns
++      on tables.table_schema = columns.table_schema
++      and tables.table_name = columns.table_name
++    where tables.table_schema not in ('information_schema', '__statistics__')
++    order by columns.table_schema, columns.table_name, columns.column_index
++  {%- endset -%}
++  {{ return(run_query(query)) }}
++{%- endmacro %}
++
++-- funcsign: (list[string]) -> string
++{% macro starrocks__catalog_schemas_filter(schemas) -%}
++  {% if schemas | length == 0 %}
++    {{ return('where 1 = 0') }}
++  {% endif %}
++  {{ return("where table_schema in ('" ~ (schemas | join("', '")) ~ "')") }}
++{%- endmacro %}
++
++-- funcsign: (list[relation]) -> string
++{% macro starrocks__catalog_relations_filter(relations) -%}
++  {% if relations | length == 0 %}
++    {{ return('where 1 = 0') }}
++  {% endif %}
++  {% set predicates = [] %}
++  {% for relation in relations %}
++    {% if not relation.schema %}
++      {% do exceptions.raise_compiler_error('get_catalog_relations requires each relation to have a schema') %}
++    {% endif %}
++    {% set predicate = "table_schema = '" ~ relation.schema ~ "'" %}
++    {% if relation.identifier %}
++      {% set predicate = predicate ~ " and table_name = '" ~ relation.identifier ~ "'" %}
++    {% endif %}
++    {% do predicates.append('(' ~ predicate ~ ')') %}
++  {% endfor %}
++  {{ return('where ' ~ (predicates | join(' or '))) }}
++{%- endmacro %}
++
++-- funcsign: (relation, string) -> agate_table
++{% macro starrocks__check_schema_exists(information_schema, schema) -%}
++  {% set query %}
++    select count(*)
++    from {{ starrocks__information_schema(information_schema.database) }}.schemata
++    where schema_name = '{{ schema }}'
++  {% endset %}
++  {{ return(run_query(query)) }}
++{%- endmacro %}
++
++-- funcsign: (string) -> agate_table
++{% macro starrocks__list_schemas(database) -%}
++  {% set query %}
++    select distinct schema_name as name
++    from {{ starrocks__information_schema(database) }}.schemata
++  {% endset %}
++  {{ return(run_query(query)) }}
++{%- endmacro %}
++
++-- funcsign: (relation) -> optional[string]
++{% macro starrocks__get_table_model(relation) -%}
++  {% call statement('get_table_model', fetch_result=True) %}
++    select table_model
++    from information_schema.tables_config
++    where table_schema = '{{ relation.schema }}'
++      and table_name = '{{ relation.identifier }}'
++  {% endcall %}
++  {% set rows = load_result('get_table_model').table.rows %}
++  {{ return(rows[0][0] if rows | length > 0 else none) }}
++{%- endmacro %}
++
++-- funcsign: (optional[string]) -> string
++{% macro starrocks__information_schema(database) -%}
++  {% set catalog = starrocks__external_catalog(database) %}
++  {% if catalog is not none %}
++    {{ return('`' ~ catalog ~ '`.information_schema') }}
++  {% endif %}
++  {{ return('information_schema') }}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation.sql
+@@ -0,0 +1,55 @@
++{# StarRocks relation operations for dbt Core v2. #}
++
++-- funcsign: (relation) -> string
++{% macro starrocks__drop_relation(relation) -%}
++  {% call statement('drop_relation', auto_begin=False) %}
++    {% if relation.is_materialized_view %}
++      drop materialized view if exists {{ relation }};
++    {% else %}
++      drop {{ relation.type }} if exists {{ relation }};
++    {% endif %}
++  {% endcall %}
++{%- endmacro %}
++
++-- funcsign: (relation, relation) -> string
++{% macro starrocks__rename_relation(from_relation, to_relation) -%}
++  {% call statement('rename_relation') %}
++    {% if from_relation.is_materialized_view and to_relation.is_materialized_view %}
++      alter materialized view {{ from_relation }} rename {{ to_relation.identifier }};
++    {% elif from_relation.is_table and to_relation.is_table %}
++      alter table {{ from_relation }} rename {{ to_relation.identifier }};
++    {% elif from_relation.is_view and to_relation.is_view %}
++      {% if to_relation.identifier.endswith('__dbt_backup') %}
++        drop view if exists {{ from_relation }};
++      {% else %}
++        {% set results = run_query(
++          "select view_definition as sql from "
++          ~ starrocks__information_schema(from_relation.database)
++          ~ ".views where table_schema='" ~ from_relation.schema
++          ~ "' and table_name='" ~ from_relation.identifier ~ "'"
++        ) %}
++        create view {{ to_relation }} as {{ results[0]['sql'] }};
++      {% endif %}
++    {% else %}
++      {% do exceptions.raise_compiler_error(
++        'unsupported rename from ' ~ from_relation.type ~ ' to ' ~ to_relation.type
++      ) %}
++    {% endif %}
++  {% endcall %}
++{%- endmacro %}
++
++-- funcsign: (relation, relation) -> string
++{% macro starrocks__exchange_relation(first_relation, second_relation) -%}
++  {% call statement('exchange_relation') %}
++    alter table {{ first_relation }} swap with {{ second_relation }};
++  {% endcall %}
++{%- endmacro %}
++
++-- funcsign: (relation) -> string
++{% macro starrocks__get_drop_relation_sql(relation) -%}
++  {% if relation.is_materialized_view %}
++    drop materialized view if exists {{ relation }};
++  {% else %}
++    drop {{ relation.type }} if exists {{ relation }};
++  {% endif %}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation_helpers.sql
+@@ -0,0 +1,175 @@
++{# StarRocks OLAP table DDL shared by tables, seeds and incrementals. #}
++
++-- funcsign: () -> struct{table_type: string, keys: optional[list[string]]}
++{% macro starrocks__olap_table_type_and_keys() -%}
++  {%- set table_type = config.get('table_type', 'DUPLICATE') | upper -%}
++  {%- set keys = config.get('keys') -%}
++  {%- set materialized = config.get('materialized', none) -%}
++  {%- set unique_key = config.get('unique_key', none) -%}
++
++  {%- if materialized == 'snapshot' -%}
++    {%- set configured_columns = config.get('snapshot_table_column_names') or {} -%}
++    {%- set snapshot_scd_id = configured_columns.get('dbt_scd_id') or 'dbt_scd_id' -%}
++    {%- set explicit_table_type = config.get('table_type') -%}
++    {%- if explicit_table_type is not none and explicit_table_type | upper != 'PRIMARY' -%}
++      {%- do exceptions.raise_compiler_error(
++        'Snapshot tables require table_type=PRIMARY so repeated snapshots can upsert on dbt_scd_id.'
++      ) -%}
++    {%- endif -%}
++    {%- set configured_keys = config.get('keys') -%}
++    {%- if configured_keys is string -%}{%- set configured_keys = [configured_keys] -%}{%- endif -%}
++    {%- if configured_keys is not none and configured_keys | length > 0 and configured_keys != [snapshot_scd_id] -%}
++      {%- do exceptions.raise_compiler_error(
++        'Snapshot tables require keys=[dbt_scd_id]; other key configurations cannot upsert snapshot rows.'
++      ) -%}
++    {%- endif -%}
++    {%- set table_type = 'PRIMARY' -%}
++    {%- set keys = [snapshot_scd_id] -%}
++  {%- elif materialized == 'incremental' and unique_key is not none -%}
++    {%- set table_type = 'PRIMARY' -%}
++    {%- set keys = unique_key if unique_key is sequence and unique_key is not mapping and unique_key is not string else [unique_key] -%}
++  {%- endif -%}
++
++  {%- set contract_config = config.get('contract') -%}
++  {%- set explicit_table_type = config.get('table_type') -%}
++  {%- set table_type_allows_pk = explicit_table_type is none or (explicit_table_type | upper) == 'PRIMARY' -%}
++  {%- if contract_config and contract_config.enforced and keys is none and table_type_allows_pk -%}
++    {%- set ns = namespace(table_type=table_type, keys=none) -%}
++    {%- for constraint in model.get('constraints', []) or [] -%}
++      {%- if constraint.type == 'primary_key' and constraint.columns and ns.keys is none -%}
++        {%- set ns.table_type = 'PRIMARY' -%}
++        {%- set ns.keys = constraint.columns -%}
++      {%- endif -%}
++    {%- endfor -%}
++
++    {%- if ns.keys is none -%}
++      {%- set pk_cols = [] -%}
++      {%- for col_name, col_info in (model.get('columns', {}) or {}).items() -%}
++        {%- for con in col_info.get('constraints', []) or [] -%}
++          {%- if con.type == 'primary_key' -%}{%- do pk_cols.append(col_name) -%}{%- endif -%}
++        {%- endfor -%}
++      {%- endfor -%}
++      {%- if pk_cols -%}
++        {%- set ns.table_type = 'PRIMARY' -%}
++        {%- set ns.keys = pk_cols -%}
++      {%- endif -%}
++    {%- endif -%}
++    {%- set table_type = ns.table_type -%}
++    {%- set keys = ns.keys -%}
++  {%- endif -%}
++
++  {%- if keys is string -%}
++    {%- set keys = [keys] -%}
++  {%- endif -%}
++  {%- do return({'table_type': table_type, 'keys': keys}) -%}
++{%- endmacro %}
++
++-- funcsign: (bool) -> string
++{% macro starrocks__olap_table(is_create_table_as) -%}
++  {%- set is_create_table = is_create_table_as is none or not is_create_table_as -%}
++  {%- set type_and_keys = starrocks__olap_table_type_and_keys() -%}
++  {%- set table_type = type_and_keys['table_type'] -%}
++  {%- set keys = type_and_keys['keys'] -%}
++  {%- set partition_by = config.get('partition_by') -%}
++  {%- set partition_by_init = config.get('partition_by_init') -%}
++  {%- set order_by = config.get('order_by') -%}
++  {%- set partition_type = config.get('partition_type', 'RANGE') -%}
++  {%- set buckets = config.get('buckets') -%}
++  {%- set distributed_by = config.get('distributed_by') -%}
++  {%- set properties = config.get('properties') -%}
++
++  {%- if partition_by is string -%}{%- set partition_by = [partition_by] -%}{%- endif -%}
++  {%- if order_by is string -%}{%- set order_by = [order_by] -%}{%- endif -%}
++  {%- if distributed_by is string -%}{%- set distributed_by = [distributed_by] -%}{%- endif -%}
++
++  {% if is_create_table %}engine = OLAP{% endif %}
++
++  {% if keys is not none %}
++    {% if table_type == 'DUPLICATE' %}
++      duplicate key ({% for item in keys %}{{ item }}{{ ',' if not loop.last }}{% endfor %})
++    {% elif table_type == 'PRIMARY' %}
++      primary key ({% for item in keys %}{{ item }}{{ ',' if not loop.last }}{% endfor %})
++    {% elif table_type == 'UNIQUE' %}
++      unique key ({% for item in keys %}{{ item }}{{ ',' if not loop.last }}{% endfor %})
++    {% else %}
++      {% do exceptions.raise_compiler_error('"' ~ table_type ~ '" is not supported') %}
++    {% endif %}
++  {% elif table_type != 'DUPLICATE' %}
++    {% do exceptions.raise_compiler_error('"' ~ table_type ~ '" must set "keys"') %}
++  {% endif %}
++
++  {% if partition_by is not none %}
++    {{ starrocks__partition_by(partition_type, partition_by, partition_by_init) }}
++  {% endif %}
++
++  {% if distributed_by is not none %}
++    distributed by hash ({% for item in distributed_by %}{{ item }}{{ ',' if not loop.last }}{% endfor %})
++    {% if buckets is not none %}
++      buckets {{ buckets }}
++    {% elif adapter.is_before_version('2.5.7') %}
++      {% do exceptions.raise_compiler_error('[buckets] must be set before StarRocks 2.5.7') %}
++    {% endif %}
++  {% elif adapter.is_before_version('3.1.0') %}
++    {% do exceptions.raise_compiler_error('[distributed_by] must be set before StarRocks 3.1.0') %}
++  {% endif %}
++
++  {% if order_by is not none %}
++    order by ({% for item in order_by %}{{ item }}{{ ',' if not loop.last }}{% endfor %})
++  {% endif %}
++
++  {% if properties %}
++    properties (
++      {% for key, value in properties.items() %}
++        "{{ key }}" = "{{ value }}"{{ ',' if not loop.last }}
++      {% endfor %}
++    )
++  {% endif %}
++{%- endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__other_table() -%}
++  engine = {{ config.get('engine') }}
++  {% set properties = config.get('properties') %}
++  {% if properties %}
++    properties (
++      {% for key, value in properties.items() %}
++        "{{ key }}" = "{{ value }}"{{ ',' if not loop.last }}
++      {% endfor %}
++    )
++  {% endif %}
++{%- endmacro %}
++
++-- funcsign: (string, list[string], optional[list[string]]) -> string
++{% macro starrocks__partition_by(p_type, cols, init) -%}
++  {% if p_type == 'Expr' %}
++    {% if cols | length != 1 %}
++      {% do exceptions.raise_compiler_error(
++        'The number of partition_by parameters for expression partition should be 1'
++      ) %}
++    {% endif %}
++    partition by {{ cols[0] }}
++  {% elif cols is not none %}
++    partition by {{ p_type }} ({% for col in cols %}{{ col }}{{ ',' if not loop.last }}{% endfor %})(
++      {% if init is not none %}{% for row in init %}{{ row }}{{ ',' if not loop.last }}{% endfor %}{% endif %}
++    )
++  {% endif %}
++{%- endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__external_table() -%}
++  {% set partition_by = config.get('partition_by') %}
++  {% set partition_type = config.get('partition_type', 'Expr') %}
++  {% set partition_by_init = config.get('partition_by_init') %}
++  {% if partition_by is string %}{% set partition_by = [partition_by] %}{% endif %}
++  {% if partition_by is not none %}
++    {{ starrocks__partition_by(partition_type, partition_by, partition_by_init) }}
++  {% endif %}
++  {% set properties = config.get('properties') %}
++  {% if properties %}
++    properties (
++      {% for key, value in properties.items() %}
++        "{{ key }}" = "{{ value }}"{{ ',' if not loop.last }}
++      {% endfor %}
++    )
++  {% endif %}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/schema.sql
+@@ -0,0 +1,22 @@
++/*
++ * Copyright 2021-present StarRocks, Inc. All rights reserved.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     https:*www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++-- funcsign: (relation) -> none
++{% macro starrocks__drop_schema(relation) -%}
++  {% call statement('drop_schema') %}
++    drop schema if exists {{ relation.without_identifier() }}
++  {% endcall %}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/get_custom_name/get_custom_database.sql
+@@ -0,0 +1,20 @@
++/*
++ * Copyright 2021-present StarRocks, Inc. All rights reserved.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     https:*www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++-- funcsign: (optional[string], optional[model]) -> optional[string]
++{% macro starrocks__generate_database_name(custom_database_name=none, node=none) -%}
++  {% do return(None) %}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental.sql
+@@ -0,0 +1,93 @@
++{# Adapter incremental materialization for dbt Core v2. #}
++
++{% materialization incremental, adapter='starrocks' %}
++  {%- set unique_key = starrocks__get_incremental_unique_key(config) -%}
++  {%- set full_refresh_mode = should_full_refresh() -%}
++  {%- set target_relation = this.incorporate(type='table') -%}
++  {%- set tmp_relation = make_temp_relation(target_relation).incorporate(type='table') -%}
++  {%- set catalog = config.get('catalog', target.catalog | default('default_catalog')) -%}
++  {%- set database = config.get('database') or target_relation.schema -%}
++  {%- set is_external = false -%}
++  {%- set backup_relation = none -%}
++
++  {% if catalog != 'default_catalog' and database %}
++    {% set is_external = true %}
++    {% set target_relation = api.Relation.create(
++      database=catalog, schema=database, identifier=target_relation.identifier, type='table'
++    ) %}
++    {% set tmp_relation = api.Relation.create(
++      database=catalog, schema=database, identifier=tmp_relation.identifier, type='table'
++    ) %}
++  {% endif %}
++
++  {%- set existing_relation = load_relation(target_relation) -%}
++  {%- set incremental_strategy = starrocks__validate_get_incremental_strategy(config, is_external) -%}
++  {%- set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') -%}
++  {%- set grant_config = config.get('grants') -%}
++
++  {{ drop_relation_if_exists(tmp_relation) }}
++  {{ run_hooks(pre_hooks, inside_transaction=False) }}
++  {{ run_hooks(pre_hooks, inside_transaction=True) }}
++
++  {% if existing_relation is none %}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, target_relation, sql, is_external) }}
++    {% endcall %}
++  {% elif existing_relation.is_view %}
++    {{ adapter.drop_relation(existing_relation) }}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, target_relation, sql, is_external) }}
++    {% endcall %}
++  {% elif full_refresh_mode and is_external %}
++    {{ adapter.drop_relation(existing_relation) }}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, target_relation, sql, is_external) }}
++    {% endcall %}
++  {% elif full_refresh_mode %}
++    {% set backup_relation = make_backup_relation(target_relation, 'table') %}
++    {{ drop_relation_if_exists(backup_relation) }}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, backup_relation, sql, false) }}
++    {% endcall %}
++    {{ starrocks__exchange_relation(target_relation, backup_relation) }}
++  {% else %}
++    {% if not is_external %}
++      {% do starrocks__validate_incremental_target_table_type(incremental_strategy, existing_relation) %}
++    {% endif %}
++    {% call statement('create_tmp_relation') %}
++      {{ starrocks__create_table_as(true, tmp_relation, sql, is_external) }}
++    {% endcall %}
++    {% do adapter.expand_target_column_types(from_relation=tmp_relation, to_relation=target_relation) %}
++    {% set dest_columns = process_schema_changes(on_schema_change, tmp_relation, existing_relation) %}
++    {% if not dest_columns %}
++      {% set dest_columns = adapter.get_columns_in_relation(existing_relation) %}
++    {% endif %}
++    {% set incremental_predicates = config.get('predicates', none) or config.get('incremental_predicates', none) %}
++    {% set strategy_sql_macro_func = adapter.get_incremental_strategy_macro(context, incremental_strategy) %}
++    {% set strategy_arg_dict = {
++      'target_relation': target_relation,
++      'temp_relation': tmp_relation,
++      'unique_key': unique_key,
++      'dest_columns': dest_columns,
++      'incremental_predicates': incremental_predicates
++    } %}
++    {% call statement('main') %}
++      {{ strategy_sql_macro_func(strategy_arg_dict) }}
++    {% endcall %}
++  {% endif %}
++
++  {{ drop_relation_if_exists(tmp_relation) }}
++  {{ run_hooks(post_hooks, inside_transaction=True) }}
++  {% set target_relation = target_relation.incorporate(type='table') %}
++  {% set should_revoke = should_revoke(
++    existing_relation is not none and existing_relation.is_table, full_refresh_mode
++  ) %}
++  {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
++  {% do persist_docs(target_relation, model) %}
++  {{ adapter.commit() }}
++  {% if backup_relation is not none %}
++    {{ drop_relation_if_exists(backup_relation) }}
++  {% endif %}
++  {{ run_hooks(post_hooks, inside_transaction=False) }}
++  {{ return({'relations': [target_relation]}) }}
++{% endmaterialization %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental_strategy.sql
+@@ -0,0 +1,193 @@
++{# Incremental strategy SQL and validation for the adapter. #}
++
++-- funcsign: (string, struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> none
++{% macro starrocks__reject_incremental_predicates(strategy, arg_dict) -%}
++  {% if arg_dict.get('incremental_predicates') %}
++    {% do exceptions.raise_compiler_error(
++      "The '" ~ strategy ~ "' incremental strategy does not support "
++      ~ "'incremental_predicates' or 'predicates' on StarRocks."
++    ) %}
++  {% endif %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++{% macro starrocks__get_incremental_append_sql(arg_dict) -%}
++  {% do starrocks__reject_incremental_predicates('append', arg_dict) %}
++  {% do return(get_insert_into_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns']
++  )) %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++{% macro starrocks__get_incremental_merge_sql(arg_dict) -%}
++  {# The server has no MERGE. INSERT into a PRIMARY KEY table is an upsert. #}
++  {% do starrocks__reject_incremental_predicates('merge', arg_dict) %}
++  {% do return(get_insert_into_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns']
++  )) %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++{% macro starrocks__get_incremental_default_sql(arg_dict) -%}
++  {% do starrocks__reject_incremental_predicates('default', arg_dict) %}
++  {% do return(starrocks__get_incremental_append_sql(arg_dict)) %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++{% macro starrocks__get_incremental_insert_overwrite_sql(arg_dict) -%}
++  {% do starrocks__reject_incremental_predicates('insert_overwrite', arg_dict) %}
++  {% do return(starrocks__get_overwrite_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], false
++  )) %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++{% macro starrocks__get_incremental_dynamic_overwrite_sql(arg_dict) -%}
++  {% do starrocks__reject_incremental_predicates('dynamic_overwrite', arg_dict) %}
++  {% if adapter.is_before_version('3.4.0') %}
++    {% do exceptions.raise_compiler_error(
++      '[dynamic_overwrite] is only available from server 3.4.0 onwards'
++    ) %}
++  {% endif %}
++  {% do return(starrocks__get_overwrite_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], true
++  )) %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++{% macro starrocks__get_incremental_microbatch_sql(arg_dict) -%}
++  {% if config.get('microbatch_use_dynamic_overwrite', false) %}
++    {% do return(starrocks__get_incremental_dynamic_overwrite_sql(arg_dict)) %}
++  {% endif %}
++  {% do return(starrocks__get_incremental_insert_overwrite_sql(arg_dict)) %}
++{%- endmacro %}
++
++-- funcsign: (relation, relation, list[base_column], bool) -> string
++{% macro starrocks__get_overwrite_sql(target_relation, temp_relation, dest_columns, is_dynamic_overwrite) -%}
++  {% set overwrite_type = 'TRUE' if is_dynamic_overwrite else 'FALSE' %}
++  {% set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute='name')) %}
++  insert /*+SET_VAR(dynamic_overwrite = {{ overwrite_type }})*/ overwrite {{ target_relation }} ({{ dest_cols_csv }})
++  (
++    select {{ dest_cols_csv }}
++    from {{ temp_relation }}
++  )
++{%- endmacro %}
++
++
++-- funcsign: (config) -> optional[list[string]]
++{% macro starrocks__get_incremental_unique_key(model_config) -%}
++  {% set unique_key = model_config.get('unique_key') %}
++  {% if unique_key is none %}
++    {{ return(none) }}
++  {% endif %}
++  {% if unique_key is string %}
++    {{ return([unique_key]) }}
++  {% endif %}
++  {{ return(unique_key) }}
++{%- endmacro %}
++
++-- funcsign: (config) -> string
++{% macro starrocks__incremental_table_type(model_config) -%}
++  {{ return(starrocks__olap_table_type_and_keys()['table_type']) }}
++{%- endmacro %}
++
++-- funcsign: (config) -> none
++{% macro starrocks__validate_microbatch_config(model_config) -%}
++  {% for key in ['event_time', 'begin', 'batch_size'] %}
++    {% if not model_config.get(key) %}
++      {% do exceptions.raise_compiler_error(
++        "The 'microbatch' incremental strategy requires the '" ~ key ~ "' configuration to be set."
++      ) %}
++    {% endif %}
++  {% endfor %}
++{%- endmacro %}
++
++-- funcsign: (config) -> none
++{% macro starrocks__validate_append_config(model_config) -%}
++  {% if starrocks__incremental_table_type(model_config) != 'DUPLICATE' %}
++    {% do exceptions.raise_compiler_error(
++      "The 'append' incremental strategy requires a DUPLICATE KEY table, but this model builds a "
++      ~ starrocks__incremental_table_type(model_config) ~ " KEY table. "
++      ~ "Use incremental_strategy='merge' to upsert."
++    ) %}
++  {% endif %}
++{%- endmacro %}
++
++-- funcsign: (config) -> none
++{% macro starrocks__validate_merge_config(model_config) -%}
++  {% if starrocks__incremental_table_type(model_config) != 'PRIMARY' %}
++    {% do exceptions.raise_compiler_error(
++      "The 'merge' incremental strategy requires a PRIMARY KEY table. Set 'unique_key', "
++      ~ "table_type='PRIMARY' with 'keys', or an enforced contract with a primary_key constraint."
++    ) %}
++  {% endif %}
++  {% for key in ['merge_update_columns', 'merge_exclude_columns', 'incremental_predicates', 'predicates'] %}
++    {% if model_config.get(key) %}
++      {% do exceptions.raise_compiler_error(
++        "The 'merge' incremental strategy does not support '" ~ key ~ "' on StarRocks. "
++        ~ "StarRocks has no MERGE statement; the upsert matches on the table's PRIMARY KEY alone."
++      ) %}
++    {% endif %}
++  {% endfor %}
++{%- endmacro %}
++
++-- funcsign: (config) -> none
++{% macro starrocks__log_default_strategy_notice(model_config) -%}
++  {% set msg %}
++    {% if model_config.get('incremental_strategy') %}
++      incremental_strategy='default'
++    {% else %}
++      No incremental_strategy is set, so 'default' is used. It
++    {% endif %} will be deprecated in a future release ({{ model.unique_id }}).
++    Its behaviour depends on the table type. Set incremental_strategy='merge' for a
++    PRIMARY KEY table or 'append' for a DUPLICATE KEY table.
++  {% endset %}
++  {% do log(msg, info=true) %}
++{%- endmacro %}
++
++-- funcsign: (config, bool) -> string
++{% macro starrocks__validate_get_incremental_strategy(model_config, is_external=false) -%}
++  {% set strategy = model_config.get('incremental_strategy') or 'default' %}
++  {% set strategies = adapter.valid_incremental_strategies() %}
++  {% if strategy not in strategies %}
++    {% do exceptions.raise_compiler_error(
++      'Invalid incremental strategy provided: ' ~ strategy
++      ~ ". Expected one of: '" ~ (strategies | join("', '")) ~ "'"
++    ) %}
++  {% endif %}
++  {% if is_external and strategy == 'merge' %}
++    {% do exceptions.raise_compiler_error(
++      "The 'merge' incremental strategy is not supported for models in an external catalog. "
++      ~ "Use 'insert_overwrite' or 'dynamic_overwrite'."
++    ) %}
++  {% endif %}
++  {% if strategy == 'default' %}
++    {% do starrocks__log_default_strategy_notice(model_config) %}
++  {% elif strategy == 'microbatch' %}
++    {% do starrocks__validate_microbatch_config(model_config) %}
++  {% elif strategy == 'append' and not is_external %}
++    {% do starrocks__validate_append_config(model_config) %}
++  {% elif strategy == 'merge' %}
++    {% do starrocks__validate_merge_config(model_config) %}
++  {% endif %}
++  {{ return(strategy) }}
++{%- endmacro %}
++
++-- funcsign: (string, relation) -> none
++{% macro starrocks__validate_incremental_target_table_type(strategy, relation) -%}
++  {% set allowed = {
++    'append': ['DUP_KEYS'],
++    'merge': ['PRIMARY_KEYS', 'UNIQUE_KEYS']
++  }.get(strategy) %}
++  {% if allowed is none %}
++    {{ return(none) }}
++  {% endif %}
++  {% set actual = starrocks__get_table_model(relation) %}
++  {% if actual is not none and actual not in allowed %}
++    {% do exceptions.raise_compiler_error(
++      "The '" ~ strategy ~ "' incremental strategy requires " ~ relation
++      ~ " to be a " ~ (allowed | join(' or ')) ~ " table, but it is a " ~ actual
++      ~ " table. Rebuild it with dbt run --full-refresh."
++    ) %}
++  {% endif %}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/materialized_view.sql
+@@ -0,0 +1,100 @@
++{# Native asynchronous materialized views for dbt Core v2. #}
++
++-- funcsign: (relation, string) -> string
++{% macro starrocks__get_create_materialized_view_as_sql(relation, sql) -%}
++  {% set partition_by = config.get('partition_by') %}
++  {% set buckets = config.get('buckets') %}
++  {% set distributed_by = config.get('distributed_by') %}
++  {% set properties = config.get('properties') %}
++  {% set refresh_method = config.get('refresh_method', 'manual') %}
++  {% if partition_by is string %}{% set partition_by = [partition_by] %}{% endif %}
++  {% if distributed_by is string %}{% set distributed_by = [distributed_by] %}{% endif %}
++
++  create materialized view {{ relation }}
++  {% if partition_by is not none %}
++    partition by ({% for col in partition_by %}{{ col }}{{ ',' if not loop.last }}{% endfor %})
++  {% endif %}
++  {% if distributed_by is not none %}
++    distributed by hash ({% for item in distributed_by %}{{ item }}{{ ',' if not loop.last }}{% endfor %})
++    {% if buckets is not none %}buckets {{ buckets }}{% endif %}
++  {% elif adapter.is_before_version('3.1.0') %}
++    {% do exceptions.raise_compiler_error('[distributed_by] must be set before server 3.1.0') %}
++  {% endif %}
++  refresh {{ refresh_method }}
++  {% if properties %}
++    properties (
++      {% for key, value in properties.items() %}
++        "{{ key }}" = "{{ value }}"{{ ',' if not loop.last }}
++      {% endfor %}
++    )
++  {% endif %}
++  as {{ sql }};
++{%- endmacro %}
++
++-- funcsign: (relation) -> string
++{% macro starrocks__drop_materialized_view(relation) -%}
++  drop materialized view if exists {{ relation }};
++{%- endmacro %}
++
++-- funcsign: (relation, string) -> string
++{% macro starrocks__get_replace_materialized_view_sql(relation, sql) -%}
++  {{ starrocks__drop_materialized_view(relation) }}
++  {{ starrocks__get_create_materialized_view_as_sql(relation, sql) }}
++{%- endmacro %}
++
++{# Kept for v1-parity callers; Core v2 dispatches get_replace_materialized_view_sql. #}
++-- funcsign: (relation, string, relation, relation, relation) -> string
++{% macro starrocks__get_replace_materialized_view_as_sql(relation, sql, existing_relation, backup_relation, intermediate_relation) -%}
++  {{ starrocks__drop_materialized_view(existing_relation) }}
++  {{ starrocks__get_create_materialized_view_as_sql(relation, sql) }}
++{%- endmacro %}
++
++-- funcsign: (relation) -> string
++{% macro starrocks__refresh_materialized_view(relation) -%}
++  refresh materialized view {{ relation }};
++{%- endmacro %}
++
++-- funcsign: (relation, config) -> none
++{% macro starrocks__get_materialized_view_configuration_changes(existing_relation, new_config) -%}
++  {{ return(none) }}
++{%- endmacro %}
++
++-- funcsign: (relation, string, string, relation, relation, relation) -> string
++{% macro starrocks__get_alter_materialized_view_as_sql(
++  relation, configuration_changes, sql, existing_relation, backup_relation, intermediate_relation
++) -%}
++  {{ starrocks__drop_materialized_view(existing_relation) }}
++  {{ starrocks__get_create_materialized_view_as_sql(relation, sql) }}
++{%- endmacro %}
++
++{% materialization materialized_view, adapter='starrocks' %}
++  {% set existing_relation = load_cached_relation(this) %}
++  {% set target_relation = this.incorporate(type='materialized_view') %}
++  {% set grant_config = config.get('grants') %}
++
++  {{ run_hooks(pre_hooks, inside_transaction=false) }}
++  {{ run_hooks(pre_hooks, inside_transaction=true) }}
++
++  {% if existing_relation is none %}
++    {% call statement('main') %}
++      {{ starrocks__get_create_materialized_view_as_sql(target_relation, sql) }}
++    {% endcall %}
++  {% elif should_full_refresh() or not existing_relation.is_materialized_view %}
++    {{ adapter.drop_relation(existing_relation) }}
++    {% call statement('main') %}
++      {{ starrocks__get_create_materialized_view_as_sql(target_relation, sql) }}
++    {% endcall %}
++  {% else %}
++    {% call statement('main') %}
++      {{ starrocks__refresh_materialized_view(target_relation) }}
++    {% endcall %}
++  {% endif %}
++
++  {{ run_hooks(post_hooks, inside_transaction=true) }}
++  {% set should_revoke = should_revoke(existing_relation, full_refresh_mode=true) %}
++  {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
++  {% do persist_docs(target_relation, model) %}
++  {{ adapter.commit() }}
++  {{ run_hooks(post_hooks, inside_transaction=false) }}
++  {{ return({'relations': [target_relation]}) }}
++{% endmaterialization %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/table.sql
+@@ -0,0 +1,113 @@
++{# StarRocks table materialization for dbt Core v2. #}
++
++{% materialization table, adapter='starrocks' %}
++  {%- set target_relation = this.incorporate(type='table') -%}
++  {%- set properties = config.get('properties', {}) -%}
++  {%- set catalog = config.get('catalog', target.catalog | default('default_catalog')) -%}
++  {%- set database = config.get('database') or target_relation.schema -%}
++  {%- set on_table_exists = config.get('on_table_exists', 'replace') -%}
++  {%- set is_external = false -%}
++
++  {% if catalog != 'default_catalog' %}
++    {% if not catalog or not database %}
++      {% do exceptions.raise_compiler_error("External tables require both 'catalog' and 'database'") %}
++    {% endif %}
++    {% set is_external = true %}
++    {% set target_relation = api.Relation.create(
++      database=catalog,
++      schema=database,
++      identifier=target_relation.identifier,
++      type='table'
++    ) %}
++    {% set existing_relation = load_relation(target_relation) %}
++  {% else %}
++    {% set existing_relation = load_cached_relation(this) %}
++  {% endif %}
++
++  {% if on_table_exists == 'swap' and is_external %}
++    {% do exceptions.raise_compiler_error(
++      "on_table_exists='swap' is only supported for tables in default_catalog"
++    ) %}
++  {% endif %}
++
++  {% set grant_config = config.get('grants') %}
++  {{ run_hooks(pre_hooks, inside_transaction=False) }}
++  {{ run_hooks(pre_hooks, inside_transaction=True) }}
++
++  {% if existing_relation is not none and existing_relation.is_table and on_table_exists == 'swap' %}
++    {% set tmp_relation = make_temp_relation(target_relation).incorporate(type='table') %}
++    {{ drop_relation_if_exists(tmp_relation) }}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, tmp_relation, sql, is_external) }}
++    {% endcall %}
++    {{ starrocks__exchange_relation(target_relation, tmp_relation) }}
++    {{ drop_relation_if_exists(tmp_relation) }}
++  {% elif existing_relation is none %}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, target_relation, sql, is_external) }}
++    {% endcall %}
++  {% elif on_table_exists == 'append' %}
++    {% call statement('main') %}
++      insert into {{ target_relation }} {{ sql }}
++    {% endcall %}
++  {% elif on_table_exists == 'ignore' %}
++    {{ store_raw_result(name='main', message='skip ' ~ target_relation, code='skip', rows_affected='-1') }}
++  {% elif should_full_refresh() or on_table_exists == 'replace' %}
++    {{ adapter.drop_relation(existing_relation) }}
++    {% call statement('main') %}
++      {{ starrocks__create_table_as(false, target_relation, sql, is_external) }}
++    {% endcall %}
++  {% else %}
++    {% do exceptions.raise_compiler_error(
++      "Unknown on_table_exists strategy: '" ~ on_table_exists
++      ~ "'. Valid options: 'replace', 'swap', 'append', 'ignore'"
++    ) %}
++  {% endif %}
++
++  {{ run_hooks(post_hooks, inside_transaction=True) }}
++  {% set should_revoke = should_revoke(
++    existing_relation is not none and existing_relation.is_table,
++    full_refresh_mode=true
++  ) %}
++  {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
++  {% do persist_docs(target_relation, model) %}
++  {{ adapter.commit() }}
++  {{ run_hooks(post_hooks, inside_transaction=False) }}
++  {{ return({'relations': [target_relation]}) }}
++{% endmaterialization %}
++
++-- funcsign: (bool, relation, string, bool) -> string
++{% macro starrocks__create_table_as(temporary, relation, sql, is_external=false) -%}
++  {%- set sql_header = config.get('sql_header', none) -%}
++  {%- set engine = config.get('engine', 'OLAP') -%}
++  {%- set indexes = config.get('indexs', config.get('indexes', [])) -%}
++  {{ sql_header if sql_header is not none }}
++
++  {%- set contract_config = config.get('contract') -%}
++  {%- if contract_config and contract_config.enforced -%}
++    {{ get_assert_columns_equivalent(sql) }}
++    {# CTAS cannot carry column definitions. Render constraints only for dbt's
++       standard unsupported/unenforced warnings. #}
++    {%- do adapter.render_raw_columns_constraints(raw_columns=model['columns']) -%}
++    {%- do adapter.render_raw_model_constraints(raw_constraints=model['constraints']) -%}
++  {%- endif -%}
++
++  create table {{ relation }}
++  {% if indexes | length > 0 %} (
++    {% for index in indexes %}
++      {% set columns = index.get('columns') %}
++      index idx_{{ columns | replace(' ', '') | replace(',', '_') }} ({{ columns }}) using bitmap{{ ',' if not loop.last }}
++    {% endfor %}
++  ) {% endif %}
++
++  {% if is_external %}
++    {{ starrocks__external_table() }}
++  {% elif engine == 'OLAP' %}
++    {{ starrocks__olap_table(true) }}
++  {% else %}
++    {% do exceptions.raise_compiler_error(
++      '"ENGINE = ' ~ engine ~ '" does not support, currently only supports OLAP'
++    ) %}
++  {% endif %}
++  as {{ sql }}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/view.sql
+@@ -0,0 +1,114 @@
++{# StarRocks view materialization for dbt Core v2. #}
++
++-- funcsign: (relation, string) -> string
++{% macro starrocks__create_view_as(relation, sql) -%}
++  {%- set sql_header = config.get('sql_header', none) -%}
++  {%- set on_view_exists = config.get('on_view_exists', none) -%}
++  {{ sql_header if sql_header is not none }}
++  {% set contract_config = config.get('contract') %}
++  {% if contract_config and contract_config.enforced %}
++    {{ get_assert_columns_equivalent(sql) }}
++  {% endif %}
++  {% if on_view_exists == 'replace' %}
++    create or replace view {{ relation }} as {{ sql }};
++  {% else %}
++    create view {{ relation }} as {{ sql }};
++  {% endif %}
++{%- endmacro %}
++
++-- funcsign: (relation) -> optional[string]
++{% macro starrocks__stored_view_definition_internal(relation) -%}
++  {% set result = run_query(
++    "select view_definition as view_def from "
++    ~ starrocks__information_schema(relation.database)
++    ~ ".views where table_schema='" ~ relation.schema
++    ~ "' and table_name='" ~ relation.identifier ~ "'"
++  ) %}
++  {% if result.rows | length > 0 %}
++    {{ return(result[0]['view_def']) }}
++  {% endif %}
++  {{ return(none) }}
++{%- endmacro %}
++
++-- funcsign: (relation) -> optional[string]
++{% macro starrocks__stored_view_definition_external(relation) -%}
++  {% set result = run_query('show create view ' ~ relation) %}
++  {% if result.rows | length == 0 %}
++    {{ return(none) }}
++  {% endif %}
++  {{ return(modules.re.sub('\\s*PROPERTIES\s*\([^)]*\)', '', result[0][1])) }}
++{%- endmacro %}
++
++-- funcsign: (relation) -> optional[string]
++{% macro starrocks__stored_view_definition(relation) -%}
++  {% if starrocks__external_catalog(relation.database) is none %}
++    {{ return(starrocks__stored_view_definition_internal(relation)) }}
++  {% endif %}
++  {{ return(starrocks__stored_view_definition_external(relation)) }}
++{%- endmacro %}
++
++{% materialization view, adapter='starrocks' %}
++  {%- set existing_relation = load_cached_relation(this) -%}
++  {%- set target_relation = this.incorporate(type='view') -%}
++  {%- set on_view_exists = config.get('on_view_exists', none) -%}
++  {%- set grant_config = config.get('grants') -%}
++  {%- set wrong_type_backup = none -%}
++
++  {{ run_hooks(pre_hooks, inside_transaction=False) }}
++  {{ run_hooks(pre_hooks, inside_transaction=True) }}
++
++  {% if existing_relation is not none and not existing_relation.is_view %}
++    {% set wrong_type_backup = make_backup_relation(target_relation, existing_relation.type) %}
++    {{ drop_relation_if_exists(load_cached_relation(wrong_type_backup)) }}
++    {{ adapter.rename_relation(existing_relation, wrong_type_backup) }}
++    {% set existing_relation = none %}
++  {% endif %}
++
++  {% if existing_relation is none %}
++    {% call statement('main') %}
++      {{ starrocks__create_view_as(target_relation, sql) }}
++    {% endcall %}
++  {% elif should_full_refresh() %}
++    {% if on_view_exists != 'replace' %}
++      {{ adapter.drop_relation(existing_relation) }}
++    {% endif %}
++    {% call statement('main') %}
++      {{ starrocks__create_view_as(target_relation, sql) }}
++    {% endcall %}
++  {% else %}
++    {# Build a candidate so StarRocks canonicalizes both definitions before
++       comparison. This preserves dependent MVs when the view is unchanged. #}
++    {% set intermediate_relation = make_intermediate_relation(target_relation) %}
++    {{ drop_relation_if_exists(load_cached_relation(intermediate_relation)) }}
++    {% call statement('main') %}
++      {{ starrocks__create_view_as(intermediate_relation, sql) }}
++    {% endcall %}
++    {% set existing_def = starrocks__stored_view_definition(existing_relation) %}
++    {% set candidate_def = starrocks__stored_view_definition(intermediate_relation) %}
++    {{ drop_relation_if_exists(intermediate_relation) }}
++
++    {% if existing_def is not none and existing_def == candidate_def %}
++      {{ store_raw_result(name='main', message='skip ' ~ target_relation, code='skip', rows_affected='-1') }}
++    {% elif on_view_exists == 'replace' %}
++      {% call statement('main') %}
++        {{ starrocks__create_view_as(target_relation, sql) }}
++      {% endcall %}
++    {% else %}
++      {{ adapter.drop_relation(existing_relation) }}
++      {% call statement('main') %}
++        {{ starrocks__create_view_as(target_relation, sql) }}
++      {% endcall %}
++    {% endif %}
++  {% endif %}
++
++  {{ run_hooks(post_hooks, inside_transaction=True) }}
++  {% set should_revoke = should_revoke(existing_relation, full_refresh_mode=true) %}
++  {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
++  {% do persist_docs(target_relation, model) %}
++  {{ adapter.commit() }}
++  {% if wrong_type_backup is not none %}
++    {{ drop_relation_if_exists(wrong_type_backup) }}
++  {% endif %}
++  {{ run_hooks(post_hooks, inside_transaction=False) }}
++  {{ return({'relations': [target_relation]}) }}
++{% endmaterialization %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/seeds.sql
+@@ -0,0 +1,102 @@
++{# Adapter seed creation and non-bind row loading for dbt Core v2.
++
++   MySQL ADBC 0.8.0 prepares statements successfully but StarRocks rejects
++   parameter markers with Error 1295. Render literal INSERTs instead. #}
++
++-- funcsign: () -> integer
++{% macro starrocks__get_batch_size() -%}
++  {{ return(1000) }}
++{%- endmacro %}
++
++-- funcsign: (model, agate_table) -> string
++{% macro starrocks__create_csv_table(model, agate_table) -%}
++  {% set column_override = model['config'].get('column_types', {}) %}
++  {% set quote_seed_column = model['config'].get('quote_columns', none) %}
++  {% set engine = config.get('engine', 'OLAP') %}
++
++  {% set sql %}
++    create table {{ this.render() }} (
++      {% for col_name in agate_table.column_names %}
++        {% set inferred_type = adapter.convert_type(agate_table, loop.index0) %}
++        {% set type = column_override.get(col_name, inferred_type) %}
++        {{ adapter.quote_seed_column(col_name | string, quote_seed_column) }} {{ type }}{{ ',' if not loop.last }}
++      {% endfor %}
++    )
++    {% if engine == 'OLAP' %}
++      {{ starrocks__olap_table(false) }}
++    {% else %}
++      {{ starrocks__other_table() }}
++    {% endif %}
++  {% endset %}
++
++  {% call statement('_') %}
++    {{ sql }}
++  {% endcall %}
++  {{ return(sql) }}
++{%- endmacro %}
++
++-- funcsign: (model, agate_table) -> string
++{% macro starrocks__load_csv_rows(model, agate_table) -%}
++  {# Backslash escaping below follows MySQL's default SQL mode. Refuse a mode
++     where the same literal would decode to different data. #}
++  {%- set mode_result = run_query('select @@session.sql_mode as sql_mode') -%}
++  {%- if mode_result.rows | length > 0 -%}
++    {%- set sql_mode = mode_result[0][0] | default('', true) | upper -%}
++    {%- if 'NO_BACKSLASH_ESCAPES' in sql_mode -%}
++      {%- do exceptions.raise_compiler_error(
++        'Literal seed loading does not support NO_BACKSLASH_ESCAPES. '
++        ~ 'Remove it from the session sql_mode or use a driver with working parameter binding.'
++      ) -%}
++    {%- endif -%}
++  {%- endif -%}
++
++  {%- set cols_sql = get_seed_column_quoted_csv(model, agate_table.column_names) -%}
++  {%- set first_sql = namespace(value='') -%}
++  {%- for chunk in agate_table.rows | batch(get_batch_size()) -%}
++    {%- set ns = namespace(row_strs=[]) -%}
++    {%- for row in chunk -%}
++      {%- set value_ns = namespace(values=[]) -%}
++      {%- for value in row -%}
++        {%- set value_ns.values = value_ns.values + [starrocks__seed_literal(value)] -%}
++      {%- endfor -%}
++      {%- set ns.row_strs = ns.row_strs + ['(' ~ (value_ns.values | join(', ')) ~ ')'] -%}
++    {%- endfor -%}
++    {%- set sql -%}
++      insert into {{ this.render() }} ({{ cols_sql }}) values
++      {{ ns.row_strs | join(',\n      ') }}
++    {%- endset -%}
++    {%- do adapter.add_query(sql, abridge_sql_log=true) -%}
++    {%- if loop.index0 == 0 -%}
++      {%- set first_sql.value = sql -%}
++    {%- endif -%}
++  {%- endfor -%}
++  {{- return(first_sql.value) -}}
++{%- endmacro %}
++
++-- funcsign: (ANY) -> string
++{% macro starrocks__seed_literal(value) -%}
++  {%- if value is none -%}
++    NULL
++  {%- elif value is boolean -%}
++    {{- 'TRUE' if value else 'FALSE' -}}
++  {%- elif value is number -%}
++    {{- value | string -}}
++  {%- else -%}
++    '{{- starrocks__escape_seed_string(value) -}}'
++  {%- endif -%}
++{%- endmacro %}
++
++{# MySQL string literal escaping. Backslashes are doubled before control
++   escapes are introduced. Single quotes use standard doubled-quote escaping. #}
++-- funcsign: (ANY) -> string
++{% macro starrocks__escape_seed_string(value) -%}
++  {{- value | string
++    | replace('\\', '\\\\')
++    | replace("'", "''")
++    | replace('\r', '\\r')
++    | replace('\n', '\\n')
++    | replace('\t', '\\t')
++    | replace('\0', '\\0')
++    | replace('\x1a', '\\Z')
++  -}}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot.sql
+@@ -0,0 +1,187 @@
++{# StarRocks snapshot materialization for dbt Core v2. StarRocks has no
++   MERGE, so updates and inserts are issued as separate statements. #}
++
++-- funcsign: (timestamp) -> string
++{% macro starrocks__snapshot_string_as_time(timestamp) -%}
++  {{ return("str_to_date('" ~ timestamp ~ "', '%Y-%m-%d %T')") }}
++{%- endmacro %}
++
++-- funcsign: (model, bool, string|list[string]) -> tuple[bool, list[string]]
++{% macro starrocks__snapshot_check_all_get_existing_columns(node, target_exists, check_cols_config) -%}
++  {% if check_cols_config == 'all' %}
++    {% set query_columns = get_columns_in_query(node['compiled_code']) %}
++  {% elif check_cols_config is iterable and (check_cols_config | length) > 0 %}
++    {% set query_columns = get_columns_in_query(
++      'select ' ~ (check_cols_config | join(', ')) ~ ' from (' ~ node['compiled_code'] ~ ') subq'
++    ) %}
++  {% else %}
++    {% do exceptions.raise_compiler_error('Invalid value for check_cols: ' ~ check_cols_config) %}
++  {% endif %}
++  {% if not target_exists %}
++    {{ return([false, query_columns]) }}
++  {% endif %}
++  {% set target_relation = adapter.get_relation(
++    database=node.database, schema=node.schema, identifier=node.alias
++  ) %}
++  {% set existing_cols = adapter.get_columns_in_relation(target_relation) | map(attribute='name') | list %}
++  {% set ns = namespace(column_added=false, intersection=[]) %}
++  {% for col in query_columns %}
++    {% if col in existing_cols %}
++      {% do ns.intersection.append(adapter.quote(col)) %}
++    {% else %}
++      {% set ns.column_added = true %}
++    {% endif %}
++  {% endfor %}
++  {{ return([ns.column_added, ns.intersection]) }}
++{%- endmacro %}
++
++-- funcsign: () -> struct{dbt_scd_id: string, dbt_change_type: string, dbt_valid_to: string, dbt_valid_from: string, dbt_updated_at: string, dbt_is_deleted: string}
++{% macro starrocks__snapshot_columns() -%}
++  {% set defaults = get_snapshot_table_column_names() %}
++  {% set configured = config.get('snapshot_table_column_names', {}) %}
++  {% do return(namespace(
++    dbt_scd_id=configured.get('dbt_scd_id') or defaults.dbt_scd_id,
++    dbt_change_type=configured.get('dbt_change_type') or 'dbt_change_type',
++    dbt_valid_to=configured.get('dbt_valid_to') or defaults.dbt_valid_to,
++    dbt_valid_from=configured.get('dbt_valid_from') or defaults.dbt_valid_from,
++    dbt_updated_at=configured.get('dbt_updated_at') or defaults.dbt_updated_at,
++    dbt_is_deleted=configured.get('dbt_is_deleted') or defaults.dbt_is_deleted
++  )) %}
++{%- endmacro %}
++
++-- funcsign: (string, string, strategy) -> string
++{% macro starrocks__snapshot_order_scd_id_first(build_sql, source_sql, strategy) -%}
++  {# Core's build_snapshot_table uses select *, so schema introspection of the
++     wrapped SQL can lose the expanded source columns. Read the original model
++     SQL and project every source and snapshot metadata column explicitly. #}
++  {% set columns = starrocks__snapshot_columns() %}
++  {% set source_names = get_columns_in_query(source_sql) %}
++  {% set ordered = namespace(names=[columns.dbt_scd_id], seen=[columns.dbt_scd_id | lower]) %}
++  {% for name in source_names %}
++    {% if name | lower not in ordered.seen %}
++      {% set ordered.names = ordered.names + [name] %}
++      {% set ordered.seen = ordered.seen + [name | lower] %}
++    {% endif %}
++  {% endfor %}
++  {% for name in [columns.dbt_updated_at, columns.dbt_valid_from, columns.dbt_valid_to] %}
++    {% if name | lower not in ordered.seen %}
++      {% set ordered.names = ordered.names + [name] %}
++      {% set ordered.seen = ordered.seen + [name | lower] %}
++    {% endif %}
++  {% endfor %}
++  {% if strategy.hard_deletes != 'ignore' and columns.dbt_is_deleted | lower not in ordered.seen %}
++    {% set ordered.names = ordered.names + [columns.dbt_is_deleted] %}
++  {% endif %}
++  {{ return('select ' ~ get_quoted_csv(ordered.names) ~ ' from (' ~ build_sql ~ ') as _dbt_snapshot') }}
++{%- endmacro %}
++
++-- funcsign: (relation, relation, list[string]) -> string
++{% macro starrocks__snapshot_merge_sql_update(target, source, insert_cols) -%}
++  {# PRIMARY KEY tables upsert on INSERT. StarRocks does not support
++     UPDATE with JOIN/derived tables, and DUPLICATE KEY tables cannot update. #}
++  {% set columns = starrocks__snapshot_columns() %}
++  {% set insert_cols_csv = insert_cols | join(', ') %}
++  insert into {{ target }} ({{ insert_cols_csv }})
++  select {% for column in insert_cols %}DBT_INTERNAL_SOURCE.{{ column }}{{ ',' if not loop.last }}{% endfor %}
++  from {{ source }} as DBT_INTERNAL_SOURCE
++  where DBT_INTERNAL_SOURCE.{{ columns.dbt_change_type }} in ('update', 'delete')
++{%- endmacro %}
++
++-- funcsign: (relation, relation, list[string]) -> string
++{% macro starrocks__snapshot_merge_sql_insert(target, source, insert_cols) -%}
++  {% set columns = starrocks__snapshot_columns() %}
++  {% set insert_cols_csv = insert_cols | join(', ') %}
++  insert into {{ target }} ({{ insert_cols_csv }})
++  select {% for column in insert_cols %}DBT_INTERNAL_SOURCE.{{ column }}{{ ',' if not loop.last }}{% endfor %}
++  from {{ source }} as DBT_INTERNAL_SOURCE
++  where DBT_INTERNAL_SOURCE.{{ columns.dbt_change_type }} = 'insert'
++{%- endmacro %}
++
++-- funcsign: (relation) -> none
++{% macro starrocks__post_snapshot(staging_relation) -%}
++  {{ drop_relation_if_exists(staging_relation) }}
++{%- endmacro %}
++
++{% materialization snapshot, adapter='starrocks' %}
++  {%- set target_table = model.get('alias', model.get('name')) -%}
++  {%- set strategy_name = config.get('strategy') -%}
++  {%- set unique_key = config.get('unique_key') -%}
++  {%- set grant_config = config.get('grants') -%}
++  {%- set staging_table = none -%}
++
++  {% if not adapter.check_schema_exists(model.database, model.schema) %}
++    {% set schema_relation = api.Relation.create(
++      database=model.database,
++      schema=model.schema,
++      identifier=none,
++      type=none
++    ) %}
++    {% do create_schema(schema_relation) %}
++  {% endif %}
++
++  {% set target_relation_exists, target_relation = get_or_create_relation(
++    database=model.database, schema=model.schema, identifier=target_table, type='table'
++  ) %}
++  {% if not target_relation.is_table %}
++    {% do exceptions.relation_wrong_type(target_relation, 'table') %}
++  {% endif %}
++
++  {{ run_hooks(pre_hooks, inside_transaction=false) }}
++  {{ run_hooks(pre_hooks, inside_transaction=true) }}
++  {% set strategy = strategy_dispatch(strategy_name)(
++    model, 'snapshotted_data', 'source_data', model['config'], target_relation_exists
++  ) %}
++  {% set columns = starrocks__snapshot_columns() %}
++
++  {% if not target_relation_exists %}
++    {% set build_sql = build_snapshot_table(strategy, model['compiled_code']) %}
++    {% set build_sql = starrocks__snapshot_order_scd_id_first(build_sql, model['compiled_code'], strategy) %}
++    {% call statement('main') %}
++      {{ create_table_as(false, target_relation, build_sql) }}
++    {% endcall %}
++  {% else %}
++    {{ adapter.assert_valid_snapshot_target_given_strategy(target_relation, columns, strategy) }}
++    {% set staging_sql = snapshot_staging_table(strategy, sql, target_relation) %}
++    {# Staging is a plain CTAS table. Calling create_table_as here would inherit
++       the snapshot target's PRIMARY/keys config and require dbt_scd_id first. #}
++    {% set staging_table = make_temp_relation(target_relation).incorporate(type='table') %}
++    {{ drop_relation_if_exists(staging_table) }}
++    {% call statement('build_snapshot_staging_relation') %}
++      create table {{ staging_table }} as {{ staging_sql }}
++    {% endcall %}
++    {% do adapter.expand_target_column_types(from_relation=staging_table, to_relation=target_relation) %}
++
++    {% set remove_columns = [
++      'dbt_change_type', 'DBT_CHANGE_TYPE', 'dbt_unique_key', 'DBT_UNIQUE_KEY'
++    ] %}
++    {% if unique_key is sequence and unique_key is not string %}
++      {% for key in strategy.unique_key %}
++        {% do remove_columns.append('dbt_unique_key_' ~ loop.index | string) %}
++        {% do remove_columns.append('DBT_UNIQUE_KEY_' ~ loop.index | string) %}
++      {% endfor %}
++    {% endif %}
++    {% set missing_columns = adapter.get_missing_columns(staging_table, target_relation)
++      | rejectattr('name', 'in', remove_columns) | list %}
++    {% do create_columns(target_relation, missing_columns) %}
++    {% set source_columns = adapter.get_columns_in_relation(staging_table)
++      | rejectattr('name', 'in', remove_columns) | list %}
++    {% set quoted_source_columns = source_columns | map(attribute='quoted') | list %}
++    {% call statement('main') %}
++      {{ starrocks__snapshot_merge_sql_update(target_relation, staging_table, quoted_source_columns) }}
++    {% endcall %}
++    {% call statement('main') %}
++      {{ starrocks__snapshot_merge_sql_insert(target_relation, staging_table, quoted_source_columns) }}
++    {% endcall %}
++  {% endif %}
++
++  {{ run_hooks(post_hooks, inside_transaction=true) }}
++  {% set should_revoke = should_revoke(target_relation_exists, full_refresh_mode=false) %}
++  {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
++  {% do persist_docs(target_relation, model) %}
++  {{ adapter.commit() }}
++  {% if staging_table is not none %}
++    {% do post_snapshot(staging_table) %}
++  {% endif %}
++  {{ run_hooks(post_hooks, inside_transaction=false) }}
++  {{ return({'relations': [target_relation]}) }}
++{% endmaterialization %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot_merge.sql
+@@ -0,0 +1,8 @@
++{# Compatibility dispatch for Core v2's default snapshot materialization. The
++   StarRocks materialization issues these two statements separately. #}
++
++-- funcsign: (relation, relation, list[string]) -> string
++{% macro starrocks__snapshot_merge_sql(target, source, insert_cols) -%}
++  {{ starrocks__snapshot_merge_sql_update(target, source, insert_cols) }};
++  {{ starrocks__snapshot_merge_sql_insert(target, source, insert_cols) }};
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/strategies.sql
+@@ -0,0 +1,7 @@
++{# StarRocks snapshot strategy overrides. The timestamp/check strategy
++   implementations are inherited from dbt Core v2's dbt package. #}
++
++-- funcsign: (list[string]) -> string
++{% macro starrocks__snapshot_hash_arguments(args) -%}
++  md5(concat_ws('|', {% for arg in args %}coalesce(cast({{ arg }} as char), ''){{ ',' if not loop.last }}{% endfor %}))
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/table.sql
+@@ -0,0 +1,3 @@
++{# The adapter table materialization lives in models/table.sql. This file is
++   intentionally empty so older include-path layouts do not register a second
++   table materialization for adapter='starrocks'. #}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/catalog.sql
+@@ -0,0 +1,21 @@
++{# Catalog helpers shared by relation rendering and metadata macros. #}
++
++-- funcsign: () -> string
++{% macro starrocks__catalog_for() -%}
++  {{ return(config.get('catalog', target.catalog | default('default_catalog'))) }}
++{%- endmacro %}
++
++-- funcsign: () -> bool
++{% macro starrocks__is_internal_catalog() -%}
++  {{ return(starrocks__catalog_for() == 'default_catalog') }}
++{%- endmacro %}
++
++{# Internal-catalog relations omit the catalog; external catalogs are carried
++   in Relation.database. Core v2 may use an empty string for an absent database. #}
++-- funcsign: (optional[string]) -> optional[string]
++{% macro starrocks__external_catalog(database) -%}
++  {% if database is not none and database | string | length > 0 and database != 'default_catalog' %}
++    {{ return(database) }}
++  {% endif %}
++  {{ return(none) }}
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/concat.sql
+@@ -0,0 +1,4 @@
++-- funcsign: (list[string]) -> string
++{% macro starrocks__concat(fields) -%}
++    concat({{ fields|join(', ') }})
++{%- endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/data_types.sql
+@@ -0,0 +1,23 @@
++{# Adapter data type translations. Native type operations belong in the
++   Core v2 Rust adapter; these macros preserve the v1 Jinja dispatch surface. #}
++
++-- funcsign: () -> string
++{% macro starrocks__type_string() %}{{ return(api.Column.translate_type('string')) }}{% endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__type_timestamp() %}{{ return(api.Column.translate_type('datetime')) }}{% endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__type_float() %}{{ return(api.Column.translate_type('float')) }}{% endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__type_numeric() %}{{ return(api.Column.numeric_type('decimal', 28, 6)) }}{% endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__type_bigint() %}{{ return(api.Column.translate_type('bigint')) }}{% endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__type_int() %}{{ return(api.Column.translate_type('int')) }}{% endmacro %}
++
++-- funcsign: () -> string
++{% macro starrocks__type_boolean() %}{{ return(api.Column.translate_type('boolean')) }}{% endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/dateadd.sql
+@@ -0,0 +1,9 @@
++-- funcsign: (string, integer, string) -> string
++{% macro starrocks__dateadd(datepart, interval, from_date_or_timestamp) %}
++
++    date_add(
++        {{ from_date_or_timestamp }},
++        interval {{ interval }} {{ datepart }}
++        )
++
++{% endmacro %}
+--- /dev/null
++++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/datediff.sql
+@@ -0,0 +1,10 @@
++-- funcsign: (string, string, string) -> string
++{% macro starrocks__datediff(first_date, second_date, datepart) -%}
++
++    date_diff(
++        '{{ datepart }}',
++        {{ second_date }},
++        {{ first_date }}
++        )
++
++{%- endmacro %}

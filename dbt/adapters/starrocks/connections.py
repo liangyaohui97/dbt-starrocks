@@ -60,6 +60,9 @@ class StarRocksCredentials(Credentials):
     def __init__(self, **kwargs):
         for k, v in kwargs.items():
             setattr(self, k, v)
+        # A custom __init__ bypasses the dataclass-generated call to __post_init__.
+        # Run validation explicitly so database/schema aliases stay consistent.
+        self.__post_init__()
 
     def __post_init__(self):
         # starrocks classifies database and schema as the same thing
@@ -231,7 +234,7 @@ class StarRocksConnectionManager(SQLConnectionManager):
 
         # Stored on the connection rather than handle.server_version, which holds the
         # MySQL protocol version, not the StarRocks version.
-        if credentials.version is None:
+        if credentials.version is None or not credentials.version.strip():
             cursor = connection.handle.cursor()
             try:
                 cursor.execute("select current_version()")

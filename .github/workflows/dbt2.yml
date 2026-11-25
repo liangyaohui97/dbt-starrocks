@@ -1,0 +1,66 @@
+name: Native dbt 2.0 Adapter
+
+on:
+  pull_request:
+    paths:
+      - "dbt2/**"
+      - "setup.py"
+      - ".github/workflows/dbt2.yml"
+  workflow_dispatch:
+
+jobs:
+  patch-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout adapter repository
+        uses: actions/checkout@v5
+
+      - name: Checkout dbt Core v2.0.11
+        uses: actions/checkout@v5
+        with:
+          repository: dbt-labs/dbt
+          ref: v2.0.11
+          path: dbt-core-v2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Run native patch and macro tests
+        run: |
+          uv venv --python 3.12
+          source .venv/bin/activate
+          uv pip install pytest packaging pyyaml minijinja
+          uv run pytest dbt2/tests -q
+
+      - name: Validate cumulative upstream patch
+        run: python3 dbt2/scripts/apply_dbt2_patch.py "$GITHUB_WORKSPACE/dbt-core-v2" --check
+
+  native-build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: [patch-check]
+    steps:
+      - name: Checkout adapter repository
+        uses: actions/checkout@v5
+
+      - name: Checkout dbt Core v2.0.11
+        uses: actions/checkout@v5
+        with:
+          repository: dbt-labs/dbt
+          ref: v2.0.11
+          path: dbt-core-v2
+
+      - name: Apply StarRocks patches
+        run: python3 dbt2/scripts/apply_dbt2_patch.py "$GITHUB_WORKSPACE/dbt-core-v2"
+
+      - name: Check Rust formatting
+        working-directory: dbt-core-v2
+        run: cargo fmt --all -- --check
+
+      - name: Compile native adapter crates
+        working-directory: dbt-core-v2
+        run: cargo check -p dbt-adapter-core -p dbt-adbc -p dbt-auth -p dbt-adapter -p dbt-schemas -p dbt-loader -p dbt-main -p dbt-sa-cli
+
+      - name: Run native adapter unit tests
+        working-directory: dbt-core-v2
+        run: cargo test -p dbt-adapter-core -p dbt-adbc -p dbt-auth -p dbt-adapter -p dbt-schemas -p dbt-loader

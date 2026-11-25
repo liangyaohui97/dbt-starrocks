@@ -1,0 +1,18 @@
+name: starrocks_dbt2_acceptance
+version: "1.0.0"
+config-version: 2
+profile: starrocks_dbt2_acceptance
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
+test-paths: ["tests"]
+
+seeds:
+  starrocks_dbt2_acceptance:
+    +quote_columns: true
+
+models:
+  starrocks_dbt2_acceptance:
+    +materialized: view
+    +tags: ["dbt2-acceptance"]

@@ -13,3 +13,11 @@
 # limitations under the License.
 
 recursive-include dbt/include *.sql *.yml *.md
+# Native dbt Core 2.x adapter source and upstream integration patch.
+recursive-include dbt2 *.md *.py *.sh *.yml *.yaml *.sql *.csv *.patch *.txt *.json
+prune dbt2/driver-validation/.venv
+prune dbt2/driver-validation/.cache
+prune dbt2/driver-validation/artifacts
+prune dbt2/acceptance/logs
+recursive-exclude dbt2/acceptance/acceptance-artifacts-* *
+global-exclude *.pyc *.pyo *.so *.dylib *.dll

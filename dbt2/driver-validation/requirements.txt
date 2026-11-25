@@ -1,0 +1,5 @@
+adbc-driver-manager==1.13.0
+dbc==0.3.1
+pyarrow==23.0.1
+PyMySQL==1.1.2
+typing_extensions==4.16.0

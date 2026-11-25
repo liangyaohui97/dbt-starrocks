@@ -1,0 +1,2 @@
+dbt-core-2.0.11.patch
+dbt-starrocks-macros.patch

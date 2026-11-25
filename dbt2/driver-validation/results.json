@@ -1,0 +1,1761 @@
+{
+  "schema_version": 1,
+  "started_at": "2026-11-25T11:13:05.655329+00:00",
+  "finished_at": "2026-11-25T11:13:27.895717+00:00",
+  "environment": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "python": "3.12.2 (main, Apr  5 2024, 23:26:37) [Clang 14.0.0 (clang-1400.0.29.202)]",
+    "packages": {
+      "adbc-driver-manager": "1.13.0",
+      "dbc": "0.3.1",
+      "pyarrow": "23.0.1",
+      "PyMySQL": "1.1.2"
+    },
+    "docker": {
+      "argv": [
+        "docker",
+        "version",
+        "--format",
+        "{{.Client.Version}}|{{.Server.Version}}|{{.Server.Arch}}|{{.Server.Os}}"
+      ],
+      "exit_code": 0,
+      "stdout": "29.4.0|29.4.0|arm64|linux",
+      "stderr": ""
+    },
+    "starrocks_image": {
+      "reference": "starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+      "id": "sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+      "repo_digests": [
+        "starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4"
+      ],
+      "created": "2026-11-18T05:49:30.585752182Z",
+      "architecture": "arm64",
+      "os": "linux"
+    },
+    "starrocks_container": {
+      "id": "4dd76dad4caf19325b5ebb20cbf329708ee1a1431a8c5d2d575ae027bc325e9f",
+      "name": "/dbt2-adbc-starrocks-29267",
+      "image": "sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+      "ports": {
+        "8030/tcp": [
+          {
+            "HostIp": "127.0.0.1",
+            "HostPort": "18030"
+          }
+        ],
+        "9030/tcp": [
+          {
+            "HostIp": "127.0.0.1",
+            "HostPort": "19030"
+          }
+        ]
+      }
+    },
+    "driver_library": {
+      "path": "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/driver/libadbc_driver_mysql.dylib",
+      "sha256": "83dbef062949bf17cb059c052b4af337395fdb4c975401d87bd71f773091ebcc",
+      "size": 37411328
+    },
+    "driver_build_strings": [
+      "v0.8.0",
+      "go1.27.4",
+      "v1.2.0",
+      "v1.3.0",
+      "v1.13.0",
+      "v18.8.0",
+      "v0.25.0",
+      "v5.0.3",
+      "v2.3.0",
+      "v1.2.4"
+    ],
+    "driver_source": {
+      "path": "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql",
+      "commit": {
+        "argv": [
+          "git",
+          "-C",
+          "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql",
+          "rev-parse",
+          "HEAD"
+        ],
+        "exit_code": 0,
+        "stdout": "d9b0313fbaab00dbf40774ae0490242f54aa4872",
+        "stderr": ""
+      },
+      "describe": {
+        "argv": [
+          "git",
+          "-C",
+          "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql",
+          "describe",
+          "--tags",
+          "--always",
+          "--dirty"
+        ],
+        "exit_code": 0,
+        "stdout": "go/v0.8.0",
+        "stderr": ""
+      },
+      "go_mod_sha256": "f4dfe35676eecca27d52a7810a554487448fd5b049708024f3d507c02193fa4a",
+      "go_sum_sha256": "78eea535c55e4ef5d3b6392971071dcb63c3c105f3e208170191bdd119fdf9ee"
+    },
+    "runner_commands": [
+      "# Driver validation 2026-11-25T11:12:30Z",
+      "pwd: /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af",
+      "docker version",
+      "docker pull starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+      "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.venv/bin/python -m pip install -r /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/requirements.txt",
+      "git -C /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql checkout --detach d9b0313fbaab00dbf40774ae0490242f54aa4872",
+      "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.venv/bin/dbc install mysql=0.8.0",
+      "bash /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/plain_tls_control.sh",
+      "docker pull mysql@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb",
+      "docker run -d --rm --name dbt2-adbc-mysql-plain-29414 -p 127.0.0.1:19031:3306 -e MYSQL_ROOT_PASSWORD=<redacted> mysql@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb --skip-ssl",
+      "cleanup: stopped and removed plaintext MySQL control dbt2-adbc-mysql-plain-29414",
+      "docker create dbt2-adbc-starrocks-prep-29267; docker cp FE/BE configuration",
+      "keytool -genkeypair -alias starrocks -keypass <redacted> -storepass <redacted> -keystore /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.p12 -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=localhost,O=dbt2 driver validation,C=US' -ext 'SAN=dns:localhost,ip:127.0.0.1'",
+      "keytool -exportcert -alias starrocks -keystore /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.p12 -storepass <redacted> -rfc -file /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.crt",
+      "docker run -d --rm --name dbt2-adbc-starrocks-29267 -p 127.0.0.1:19030:9030 -p 127.0.0.1:18030:8030 starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+      "wait for StarRocks MySQL endpoint 127.0.0.1:19030 and a live backend",
+      "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.venv/bin/python /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/validate.py --output /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/results.json --report /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/REPORT.md"
+    ]
+  },
+  "counts": {
+    "PASS": 53,
+    "FAIL": 9,
+    "UNKNOWN": 0
+  },
+  "tests": [
+    {
+      "id": "environment.capture",
+      "area": "environment",
+      "status": "PASS",
+      "command": "Python/Docker/git/sha256 inspection",
+      "evidence": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "python": "3.12.2 (main, Apr  5 2024, 23:26:37) [Clang 14.0.0 (clang-1400.0.29.202)]",
+        "packages": {
+          "adbc-driver-manager": "1.13.0",
+          "dbc": "0.3.1",
+          "pyarrow": "23.0.1",
+          "PyMySQL": "1.1.2"
+        },
+        "docker": {
+          "argv": [
+            "docker",
+            "version",
+            "--format",
+            "{{.Client.Version}}|{{.Server.Version}}|{{.Server.Arch}}|{{.Server.Os}}"
+          ],
+          "exit_code": 0,
+          "stdout": "29.4.0|29.4.0|arm64|linux",
+          "stderr": ""
+        },
+        "starrocks_image": {
+          "reference": "starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+          "id": "sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+          "repo_digests": [
+            "starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4"
+          ],
+          "created": "2026-11-18T05:49:30.585752182Z",
+          "architecture": "arm64",
+          "os": "linux"
+        },
+        "starrocks_container": {
+          "id": "4dd76dad4caf19325b5ebb20cbf329708ee1a1431a8c5d2d575ae027bc325e9f",
+          "name": "/dbt2-adbc-starrocks-29267",
+          "image": "sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+          "ports": {
+            "8030/tcp": [
+              {
+                "HostIp": "127.0.0.1",
+                "HostPort": "18030"
+              }
+            ],
+            "9030/tcp": [
+              {
+                "HostIp": "127.0.0.1",
+                "HostPort": "19030"
+              }
+            ]
+          }
+        },
+        "driver_library": {
+          "path": "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/driver/libadbc_driver_mysql.dylib",
+          "sha256": "83dbef062949bf17cb059c052b4af337395fdb4c975401d87bd71f773091ebcc",
+          "size": 37411328
+        },
+        "driver_build_strings": [
+          "v0.8.0",
+          "go1.27.4",
+          "v1.2.0",
+          "v1.3.0",
+          "v1.13.0",
+          "v18.8.0",
+          "v0.25.0",
+          "v5.0.3",
+          "v2.3.0",
+          "v1.2.4"
+        ],
+        "driver_source": {
+          "path": "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql",
+          "commit": {
+            "argv": [
+              "git",
+              "-C",
+              "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql",
+              "rev-parse",
+              "HEAD"
+            ],
+            "exit_code": 0,
+            "stdout": "d9b0313fbaab00dbf40774ae0490242f54aa4872",
+            "stderr": ""
+          },
+          "describe": {
+            "argv": [
+              "git",
+              "-C",
+              "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql",
+              "describe",
+              "--tags",
+              "--always",
+              "--dirty"
+            ],
+            "exit_code": 0,
+            "stdout": "go/v0.8.0",
+            "stderr": ""
+          },
+          "go_mod_sha256": "f4dfe35676eecca27d52a7810a554487448fd5b049708024f3d507c02193fa4a",
+          "go_sum_sha256": "78eea535c55e4ef5d3b6392971071dcb63c3c105f3e208170191bdd119fdf9ee"
+        },
+        "runner_commands": [
+          "# Driver validation 2026-11-25T11:12:30Z",
+          "pwd: /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af",
+          "docker version",
+          "docker pull starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+          "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.venv/bin/python -m pip install -r /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/requirements.txt",
+          "git -C /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.cache/adbc-mysql checkout --detach d9b0313fbaab00dbf40774ae0490242f54aa4872",
+          "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.venv/bin/dbc install mysql=0.8.0",
+          "bash /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/plain_tls_control.sh",
+          "docker pull mysql@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb",
+          "docker run -d --rm --name dbt2-adbc-mysql-plain-29414 -p 127.0.0.1:19031:3306 -e MYSQL_ROOT_PASSWORD=<redacted> mysql@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb --skip-ssl",
+          "cleanup: stopped and removed plaintext MySQL control dbt2-adbc-mysql-plain-29414",
+          "docker create dbt2-adbc-starrocks-prep-29267; docker cp FE/BE configuration",
+          "keytool -genkeypair -alias starrocks -keypass <redacted> -storepass <redacted> -keystore /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.p12 -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=localhost,O=dbt2 driver validation,C=US' -ext 'SAN=dns:localhost,ip:127.0.0.1'",
+          "keytool -exportcert -alias starrocks -keystore /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.p12 -storepass <redacted> -rfc -file /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.crt",
+          "docker run -d --rm --name dbt2-adbc-starrocks-29267 -p 127.0.0.1:19030:9030 -p 127.0.0.1:18030:8030 starrocks/allin1-ubuntu@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4",
+          "wait for StarRocks MySQL endpoint 127.0.0.1:19030 and a live backend",
+          "/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/.venv/bin/python /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/validate.py --output /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/results.json --report /Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/REPORT.md"
+        ]
+      },
+      "note": "Versions, immutable image identity, source commit, and driver digest captured",
+      "observed_at": "2026-11-25T11:13:05.914373+00:00"
+    },
+    {
+      "id": "setup.clean_tables",
+      "area": "setup",
+      "status": "PASS",
+      "command": "DROP TABLE IF EXISTS dbt2_dv_crud; DROP TABLE IF EXISTS dbt2_dv_crud_copy; DROP TABLE IF EXISTS dbt2_dv_bind_probe; DROP TABLE IF EXISTS dbt2_dv_script_probe; DROP TABLE IF EXISTS dbt2_dv_bigint; DROP TABLE IF EXISTS dbt2_dv_largeint; DROP TABLE IF EXISTS dbt2_dv_decimal; DROP TABLE IF EXISTS dbt2_dv_datetime; DROP TABLE IF EXISTS dbt2_dv_json; DROP TABLE IF EXISTS dbt2_dv_array; DROP TABLE IF EXISTS dbt2_dv_struct; DROP TABLE IF EXISTS dbt2_dv_map; DROP TABLE IF EXISTS dbt2_dv_escape_probe; DROP TABLE IF EXISTS dbt2_dv_cancel_probe",
+      "evidence": {
+        "database": "dbt2_driver_validation"
+      },
+      "note": "Disposable validation tables reset through PyMySQL",
+      "observed_at": "2026-11-25T11:13:05.972085+00:00"
+    },
+    {
+      "id": "connection.mysql_protocol",
+      "area": "connection",
+      "status": "PASS",
+      "command": "ADBC connect(driver=<lib>, db_kwargs={'uri': mysql://...}); SELECT 1 AS one",
+      "evidence": [
+        {
+          "one": 1
+        }
+      ],
+      "note": "MySQL protocol connection returned a row",
+      "observed_at": "2026-11-25T11:13:06.158530+00:00"
+    },
+    {
+      "id": "connection.version_functions",
+      "area": "connection",
+      "status": "PASS",
+      "command": "SELECT VERSION() AS version, CURRENT_VERSION() AS current_version",
+      "evidence": {
+        "arrow_schema": "version: string\n  -- field metadata --\n  sql.column_name: 'version'\n  sql.database_type_name: 'VARCHAR'\ncurrent_version: string\n  -- field metadata --\n  sql.column_name: 'current_version'\n  sql.database_type_name: 'VARCHAR'",
+        "rows": [
+          {
+            "version": "8.0.33",
+            "current_version": "4.1.8-b16342f"
+          }
+        ]
+      },
+      "note": "Both StarRocks version functions returned values",
+      "observed_at": "2026-11-25T11:13:06.196970+00:00"
+    },
+    {
+      "id": "connection.adbc_driver_info",
+      "area": "connection",
+      "status": "PASS",
+      "command": "conn.adbc_get_info()",
+      "evidence": {
+        "vendor_name": "MySQL",
+        "vendor_version": "8.0.33 (4.1.8-b16342f)",
+        "vendor_arrow_version": "(unknown or development build)",
+        "3": true,
+        "4": true,
+        "driver_name": "ADBC Driver Foundry Driver for MySQL",
+        "driver_version": "v0.8.0",
+        "driver_arrow_version": "v18.8.0",
+        "driver_adbc_version": 1001000,
+        "504": "`"
+      },
+      "note": "ADBC driver/vendor metadata available",
+      "observed_at": "2026-11-25T11:13:06.204925+00:00"
+    },
+    {
+      "id": "server.frontends",
+      "area": "server",
+      "status": "PASS",
+      "command": "SHOW FRONTENDS",
+      "evidence": {
+        "arrow_schema": "Id: string\n  -- field metadata --\n  sql.column_name: 'Id'\n  sql.database_type_name: 'VARCHAR'\nName: string\n  -- field metadata --\n  sql.column_name: 'Name'\n  sql.database_type_name: 'VARCHAR'\nIP: string\n  -- field metadata --\n  sql.column_name: 'IP'\n  sql.database_type_name: 'VARCHAR'\nEditLogPort: string\n  -- field metadata --\n  sql.column_name: 'EditLogPort'\n  sql.database_type_name: 'VARCHAR'\nHttpPort: string\n  -- field metadata --\n  sql.column_name: 'HttpPort'\n  sql.database_type_name: 'VARCHAR'\nQueryPort: string\n  -- field metadata --\n  sql.column_name: 'QueryPort'\n  sql.database_type_name: 'VARCHAR'\nRpcPort: string\n  -- field metadata --\n  sql.column_name: 'RpcPort'\n  sql.database_type_name: 'VARCHAR'\nRole: string\n  -- field metadata --\n  sql.column_name: 'Role'\n  sql.database_type_name: 'VARCHAR'\nClusterId: string\n  -- field metadata --\n  sql.column_name: 'ClusterId'\n  sql.database_type_name: 'VARCHAR'\nJoin: string\n  -- field metadata --\n  sql.column_name: 'Join'\n  sql.database_type_name: 'VARCHAR'\nAlive: string\n  -- field metadata --\n  sql.column_name: 'Alive'\n  sql.database_type_name: 'VARCHAR'\nReplayedJournalId: string\n  -- field metadata --\n  sql.column_name: 'ReplayedJournalId'\n  sql.database_type_name: 'VARCHAR'\nLastHeartbeat: string\n  -- field metadata --\n  sql.column_name: 'LastHeartbeat'\n  sql.database_type_name: 'VARCHAR'\nIsHelper: string\n  -- field metadata --\n  sql.column_name: 'IsHelper'\n  sql.database_type_name: 'VARCHAR'\nErrMsg: string\n  -- field metadata --\n  sql.column_name: 'ErrMsg'\n  sql.database_type_name: 'VARCHAR'\nStartTime: string\n  -- field metadata --\n  sql.column_name: 'StartTime'\n  sql.database_type_name: 'VARCHAR'\nVersion: string\n  -- field metadata --\n  sql.column_name: 'Version'\n  sql.database_type_name: 'VARCHAR'",
+        "rows": [
+          {
+            "Id": "2",
+            "Name": "127.0.0.1_9010_1795605178186",
+            "IP": "127.0.0.1",
+            "EditLogPort": "9010",
+            "HttpPort": "8030",
+            "QueryPort": "9030",
+            "RpcPort": "9020",
+            "Role": "LEADER",
+            "ClusterId": "886509252",
+            "Join": "true",
+            "Alive": "true",
+            "ReplayedJournalId": "13",
+            "LastHeartbeat": "2026-11-25 11:13:03",
+            "IsHelper": "true",
+            "ErrMsg": "",
+            "StartTime": "2026-11-25 11:12:58",
+            "Version": "4.1.8-b16342f"
+          }
+        ]
+      },
+      "note": "StarRocks frontend identity captured",
+      "observed_at": "2026-11-25T11:13:06.224550+00:00"
+    },
+    {
+      "id": "server.backends",
+      "area": "server",
+      "status": "PASS",
+      "command": "SHOW BACKENDS",
+      "evidence": {
+        "arrow_schema": "BackendId: string\n  -- field metadata --\n  sql.column_name: 'BackendId'\n  sql.database_type_name: 'VARCHAR'\nIP: string\n  -- field metadata --\n  sql.column_name: 'IP'\n  sql.database_type_name: 'VARCHAR'\nHeartbeatPort: string\n  -- field metadata --\n  sql.column_name: 'HeartbeatPort'\n  sql.database_type_name: 'VARCHAR'\nBePort: string\n  -- field metadata --\n  sql.column_name: 'BePort'\n  sql.database_type_name: 'VARCHAR'\nHttpPort: string\n  -- field metadata --\n  sql.column_name: 'HttpPort'\n  sql.database_type_name: 'VARCHAR'\nBrpcPort: string\n  -- field metadata --\n  sql.column_name: 'BrpcPort'\n  sql.database_type_name: 'VARCHAR'\nLastStartTime: string\n  -- field metadata --\n  sql.column_name: 'LastStartTime'\n  sql.database_type_name: 'VARCHAR'\nLastHeartbeat: string\n  -- field metadata --\n  sql.column_name: 'LastHeartbeat'\n  sql.database_type_name: 'VARCHAR'\nAlive: string\n  -- field metadata --\n  sql.column_name: 'Alive'\n  sql.database_type_name: 'VARCHAR'\nSystemDecommissioned: string\n  -- field metadata --\n  sql.column_name: 'SystemDecommissioned'\n  sql.database_type_name: 'VARCHAR'\nClusterDecommissioned: string\n  -- field metadata --\n  sql.column_name: 'ClusterDecommissioned'\n  sql.database_type_name: 'VARCHAR'\nTabletNum: string\n  -- field metadata --\n  sql.column_name: 'TabletNum'\n  sql.database_type_name: 'VARCHAR'\nDataUsedCapacity: string\n  -- field metadata --\n  sql.column_name: 'DataUsedCapacity'\n  sql.database_type_name: 'VARCHAR'\nAvailCapacity: string\n  -- field metadata --\n  sql.column_name: 'AvailCapacity'\n  sql.database_type_name: 'VARCHAR'\nTotalCapacity: string\n  -- field metadata --\n  sql.column_name: 'TotalCapacity'\n  sql.database_type_name: 'VARCHAR'\nUsedPct: string\n  -- field metadata --\n  sql.column_name: 'UsedPct'\n  sql.database_type_name: 'VARCHAR'\nMaxDiskUsedPct: string\n  -- field metadata --\n  sql.column_name: 'MaxDiskUsedPct'\n  sql.database_type_name: 'VARCHAR'\nErrMsg: string\n  -- field metadata --\n  sql.column_name: 'ErrMsg'\n  sql.database_type_name: 'VARCHAR'\nVersion: string\n  -- field metadata --\n  sql.column_name: 'Version'\n  sql.database_type_name: 'VARCHAR'\nStatus: string\n  -- field metadata --\n  sql.column_name: 'Status'\n  sql.database_type_name: 'VARCHAR'\nDataTotalCapacity: string\n  -- field metadata --\n  sql.column_name: 'DataTotalCapacity'\n  sql.database_type_name: 'VARCHAR'\nDataUsedPct: string\n  -- field metadata --\n  sql.column_name: 'DataUsedPct'\n  sql.database_type_name: 'VARCHAR'\nCpuCores: string\n  -- field metadata --\n  sql.column_name: 'CpuCores'\n  sql.database_type_name: 'VARCHAR'\nMemLimit: string\n  -- field metadata --\n  sql.column_name: 'MemLimit'\n  sql.database_type_name: 'VARCHAR'\nNumRunningQueries: string\n  -- field metadata --\n  sql.column_name: 'NumRunningQueries'\n  sql.database_type_name: 'VARCHAR'\nMemUsedPct: string\n  -- field metadata --\n  sql.column_name: 'MemUsedPct'\n  sql.database_type_name: 'VARCHAR'\nCpuUsedPct: string\n  -- field metadata --\n  sql.column_name: 'CpuUsedPct'\n  sql.database_type_name: 'VARCHAR'\nDataCacheMetrics: string\n  -- field metadata --\n  sql.column_name: 'DataCacheMetrics'\n  sql.database_type_name: 'VARCHAR'\nLocation: string\n  -- field metadata --\n  sql.column_name: 'Location'\n  sql.database_type_name: 'VARCHAR'\nStatusCode: string\n  -- field metadata --\n  sql.column_name: 'StatusCode'\n  sql.database_type_name: 'VARCHAR'",
+        "rows": [
+          {
+            "BackendId": "10002",
+            "IP": "127.0.0.1",
+            "HeartbeatPort": "9050",
+            "BePort": "9060",
+            "HttpPort": "8040",
+            "BrpcPort": "8060",
+            "LastStartTime": "2026-11-25 11:13:03",
+            "LastHeartbeat": "2026-11-25 11:13:03",
+            "Alive": "true",
+            "SystemDecommissioned": "false",
+            "ClusterDecommissioned": "false",
+            "TabletNum": "0",
+            "DataUsedCapacity": "0.000 B",
+            "AvailCapacity": "149.294 GB",
+            "TotalCapacity": "223.375 GB",
+            "UsedPct": "33.16 %",
+            "MaxDiskUsedPct": "33.16 %",
+            "ErrMsg": "",
+            "Version": "4.1.8-b16342f",
+            "Status": "{\"lastSuccessReportTabletsTime\":\"2026-11-25 11:13:03\"}",
+            "DataTotalCapacity": "149.294 GB",
+            "DataUsedPct": "0.00 %",
+            "CpuCores": "4",
+            "MemLimit": "3.518GB",
+            "NumRunningQueries": "0",
+            "MemUsedPct": "0.98 %",
+            "CpuUsedPct": "0.0 %",
+            "DataCacheMetrics": "Status: Normal, DiskUsage: 0B/100GB, MemUsage: 0B/720.4MB",
+            "Location": "",
+            "StatusCode": "OK"
+          }
+        ]
+      },
+      "note": "At least one StarRocks backend is alive",
+      "observed_at": "2026-11-25T11:13:06.231713+00:00"
+    },
+    {
+      "id": "sql.create_insert_select",
+      "area": "CRUD",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_crud (\n      id BIGINT NOT NULL, note VARCHAR(64) NULL\n    ) PRIMARY KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1\n    PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_crud VALUES (1, 'alpha'), (2, 'beta'); SELECT id, note ORDER BY id",
+      "evidence": {
+        "create": "CREATE TABLE dbt2_dv_crud (\n      id BIGINT NOT NULL, note VARCHAR(64) NULL\n    ) PRIMARY KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1\n    PROPERTIES (\"replication_num\" = \"1\")",
+        "insert": "INSERT INTO dbt2_dv_crud VALUES (1, 'alpha'), (2, 'beta')",
+        "rows": [
+          {
+            "id": 1,
+            "note": "alpha"
+          },
+          {
+            "id": 2,
+            "note": "beta"
+          }
+        ]
+      },
+      "note": "DDL, INSERT, and SELECT succeeded",
+      "observed_at": "2026-11-25T11:13:06.843393+00:00"
+    },
+    {
+      "id": "sql.parameter_binding",
+      "area": "CRUD",
+      "status": "FAIL",
+      "command": "UPDATE ... SET note = ? WHERE id = ?; parameters=['bound', 1]",
+      "evidence": {
+        "type": "NotSupportedError",
+        "message": "NOT_IMPLEMENTED: [MySQL] failed to create record reader: failed to execute query: Error 1295 (HY000): This command is not supported in the prepared statement protocol yet. SQLSTATE: HY000",
+        "status_code": 2,
+        "vendor_code": "None",
+        "sqlstate": "HY000"
+      },
+      "note": "Arrow-bound DBAPI parameters updated the expected row",
+      "observed_at": "2026-11-25T11:13:06.852460+00:00"
+    },
+    {
+      "id": "sql.parameterized_insert_multirow",
+      "area": "CRUD",
+      "status": "FAIL",
+      "command": "INSERT INTO dbt2_dv_bind_probe VALUES (?, ?), (?, ?); parameters=[1,'one',2,'two']",
+      "evidence": {
+        "type": "NotSupportedError",
+        "message": "NOT_IMPLEMENTED: [MySQL] failed to create record reader: failed to execute query: Error 1295 (HY000): This command is not supported in the prepared statement protocol yet. SQLSTATE: HY000",
+        "status_code": 2,
+        "vendor_code": "None",
+        "sqlstate": "HY000"
+      },
+      "note": "One prepared INSERT bound four positional parameters across two rows",
+      "observed_at": "2026-11-25T11:13:06.884211+00:00"
+    },
+    {
+      "id": "sql.parameterized_insert_arrow_batch",
+      "area": "CRUD",
+      "status": "FAIL",
+      "command": "INSERT INTO dbt2_dv_bind_probe VALUES (?, ?); parameters=Arrow RecordBatch(3 rows)",
+      "evidence": {
+        "type": "NotSupportedError",
+        "message": "NOT_IMPLEMENTED: [MySQL] failed to create record reader: failed to execute query: Error 1295 (HY000): This command is not supported in the prepared statement protocol yet. SQLSTATE: HY000",
+        "status_code": 2,
+        "vendor_code": "None",
+        "sqlstate": "HY000"
+      },
+      "note": "A bound Arrow record batch inserted all three rows",
+      "observed_at": "2026-11-25T11:13:06.930331+00:00"
+    },
+    {
+      "id": "sql.parameterized_insert_named_repeated",
+      "area": "CRUD",
+      "status": "FAIL",
+      "command": "INSERT INTO dbt2_dv_bind_probe VALUES (:id, :note), (:id, :note); parameters={'id':3,'note':'same'}",
+      "evidence": {
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to prepare statement: Error 1064 (HY000): Getting syntax error at line 1, column 39. Detail message: Unexpected input ':', the most similar input is {a legal identifier}.. SQLSTATE: HY000",
+        "status_code": 5,
+        "vendor_code": "None",
+        "sqlstate": "HY000"
+      },
+      "note": "Named parameters repeated in one prepared INSERT were bound",
+      "observed_at": "2026-11-25T11:13:06.977294+00:00"
+    },
+    {
+      "id": "sql.executemany_insert",
+      "area": "CRUD",
+      "status": "FAIL",
+      "command": "executemany(INSERT INTO dbt2_dv_bind_probe VALUES (?, ?), [(4,'four'),(5,'five')])",
+      "evidence": {
+        "type": "NotSupportedError",
+        "message": "NOT_IMPLEMENTED: [MySQL] failed to prepare statement: Error 1295 (HY000): This command is not supported in the prepared statement protocol yet. SQLSTATE: HY000",
+        "status_code": 2,
+        "vendor_code": "None",
+        "sqlstate": "HY000"
+      },
+      "note": "DBAPI executemany inserted both parameter sets",
+      "observed_at": "2026-11-25T11:13:07.008697+00:00"
+    },
+    {
+      "id": "sql.literal_insert_multirow_control",
+      "area": "CRUD",
+      "status": "PASS",
+      "command": "INSERT INTO dbt2_dv_bind_probe VALUES (20,'twenty'),(21,'twenty-one'),(22,'twenty-two')",
+      "evidence": {
+        "sql": "INSERT INTO dbt2_dv_bind_probe VALUES (20, 'twenty'), (21, 'twenty-one'), (22, 'twenty-two')",
+        "rows": [
+          {
+            "id": 20,
+            "note": "twenty"
+          },
+          {
+            "id": 21,
+            "note": "twenty-one"
+          },
+          {
+            "id": 22,
+            "note": "twenty-two"
+          }
+        ]
+      },
+      "note": "Control: a three-row literal INSERT succeeded without bind parameters",
+      "observed_at": "2026-11-25T11:13:07.154592+00:00"
+    },
+    {
+      "id": "sql.literal_insert_repeated_control",
+      "area": "CRUD",
+      "status": "PASS",
+      "command": "three separate single-row literal INSERT statements on one connection",
+      "evidence": {
+        "statements": [
+          "INSERT INTO dbt2_dv_bind_probe VALUES (30, 'literal-30')",
+          "INSERT INTO dbt2_dv_bind_probe VALUES (31, 'literal-31')",
+          "INSERT INTO dbt2_dv_bind_probe VALUES (32, 'literal-32')"
+        ],
+        "rows": [
+          {
+            "id": 30,
+            "note": "literal-30"
+          },
+          {
+            "id": 31,
+            "note": "literal-31"
+          },
+          {
+            "id": 32,
+            "note": "literal-32"
+          }
+        ]
+      },
+      "note": "Control: repeated literal INSERTs succeeded on one connection",
+      "observed_at": "2026-11-25T11:13:07.452997+00:00"
+    },
+    {
+      "id": "sql.fresh_connection_after_failed_bind",
+      "area": "CRUD",
+      "status": "PASS",
+      "command": "prepared INSERT fails; close it; open a fresh ADBC connection; SELECT and literal INSERT",
+      "evidence": {
+        "failed_bind_error": {
+          "type": "NotSupportedError",
+          "message": "NOT_IMPLEMENTED: [MySQL] failed to create record reader: failed to execute query: Error 1295 (HY000): This command is not supported in the prepared statement protocol yet. SQLSTATE: HY000",
+          "status_code": 2,
+          "vendor_code": "None",
+          "sqlstate": "HY000"
+        },
+        "fresh_connection_rows": [
+          {
+            "id": 41,
+            "note": "fresh"
+          }
+        ]
+      },
+      "note": "A fresh connection recovers after a failed prepared bind",
+      "observed_at": "2026-11-25T11:13:07.626855+00:00"
+    },
+    {
+      "id": "sql.update_delete",
+      "area": "CRUD",
+      "status": "PASS",
+      "command": "UPDATE ... id=2; DELETE ... id=1; SELECT remaining row",
+      "evidence": {
+        "update": "UPDATE ... id=2",
+        "delete": "DELETE ... id=1",
+        "rows": [
+          {
+            "id": 2,
+            "note": "gamma"
+          }
+        ]
+      },
+      "note": "UPDATE and DELETE returned the expected remaining row",
+      "observed_at": "2026-11-25T11:13:07.850952+00:00"
+    },
+    {
+      "id": "sql.ctas",
+      "area": "CRUD",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_crud_copy DUPLICATE KEY(id)\n      DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\")\n      AS SELECT id, note FROM dbt2_dv_crud; SELECT * FROM dbt2_dv_crud_copy",
+      "evidence": {
+        "sql": "CREATE TABLE dbt2_dv_crud_copy DUPLICATE KEY(id)\n      DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\")\n      AS SELECT id, note FROM dbt2_dv_crud",
+        "rows": [
+          {
+            "id": 2,
+            "note": "gamma"
+          }
+        ]
+      },
+      "note": "CREATE TABLE AS SELECT preserved the row",
+      "observed_at": "2026-11-25T11:13:08.026532+00:00"
+    },
+    {
+      "id": "escape.default_sql_mode_guard",
+      "area": "escaping",
+      "status": "PASS",
+      "command": "SELECT @@sql_mode (PyMySQL)",
+      "evidence": {
+        "sql_mode": "ONLY_FULL_GROUP_BY"
+      },
+      "note": "Default sql_mode does not contain NO_BACKSLASH_ESCAPES",
+      "observed_at": "2026-11-25T11:13:08.044667+00:00"
+    },
+    {
+      "id": "escape.pymysql_roundtrip",
+      "area": "escaping",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_escape_probe (id INT NOT NULL, s STRING, d DECIMAL(38,10), date_col DATE, dt_col DATETIME, b BOOLEAN, n INT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_escape_probe VALUES (1, 'O''Reilly', NULL, NULL, NULL, NULL, NULL), (2, 'a\\\\b', NULL, NULL, NULL, NULL, NULL), (3, 'a\\\\''b', NULL, NULL, NULL, NULL, NULL), (4, 'line\\nfeed', NULL, NULL, NULL, NULL, NULL), (5, 'tab\\there', NULL, NULL, NULL, NULL, NULL), (6, 'carriage\\rreturn', NULL, NULL, NULL, NULL, NULL), (7, 'NUL\\0byte', NULL, NULL, NULL, NULL, NULL), (8, 'Ctrl-Z\\Zbyte', NULL, NULL, NULL, NULL, NULL), (9, 'caf\u00e9', NULL, NULL, NULL, NULL, NULL), (100, 'typed', 1.20, '2026-11-25', '2026-11-25 12:34:56', TRUE, NULL), (101, 'false', NULL, NULL, NULL, FALSE, 7); SELECT id, s, d, date_col, dt_col, b, n FROM dbt2_dv_escape_probe ORDER BY id (PyMySQL)",
+      "evidence": {
+        "insert": "INSERT INTO dbt2_dv_escape_probe VALUES (1, 'O''Reilly', NULL, NULL, NULL, NULL, NULL), (2, 'a\\\\b', NULL, NULL, NULL, NULL, NULL), (3, 'a\\\\''b', NULL, NULL, NULL, NULL, NULL), (4, 'line\\nfeed', NULL, NULL, NULL, NULL, NULL), (5, 'tab\\there', NULL, NULL, NULL, NULL, NULL), (6, 'carriage\\rreturn', NULL, NULL, NULL, NULL, NULL), (7, 'NUL\\0byte', NULL, NULL, NULL, NULL, NULL), (8, 'Ctrl-Z\\Zbyte', NULL, NULL, NULL, NULL, NULL), (9, 'caf\u00e9', NULL, NULL, NULL, NULL, NULL), (100, 'typed', 1.20, '2026-11-25', '2026-11-25 12:34:56', TRUE, NULL), (101, 'false', NULL, NULL, NULL, FALSE, 7)",
+        "rows": [
+          {
+            "id": 1,
+            "s": "O'Reilly",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 2,
+            "s": "a\\b",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 3,
+            "s": "a\\'b",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 4,
+            "s": "line\nfeed",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 5,
+            "s": "tab\there",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 6,
+            "s": "carriage\rreturn",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 7,
+            "s": "NUL\u0000byte",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 8,
+            "s": "Ctrl-Z\u001abyte",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 9,
+            "s": "caf\u00e9",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 100,
+            "s": "typed",
+            "d": "1.2000000000",
+            "date_col": "2026-11-25",
+            "dt_col": "2026-11-25T12:34:56",
+            "b": 1,
+            "n": null
+          },
+          {
+            "id": 101,
+            "s": "false",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": 0,
+            "n": 7
+          }
+        ]
+      },
+      "note": "PyMySQL baseline round-tripped quotes, backslashes, controls, Unicode, decimal, date, datetime, booleans, and NULL",
+      "observed_at": "2026-11-25T11:13:08.268381+00:00"
+    },
+    {
+      "id": "escape.adbc_roundtrip",
+      "area": "escaping",
+      "status": "PASS",
+      "command": "INSERT INTO dbt2_dv_escape_probe VALUES (1, 'O''Reilly', NULL, NULL, NULL, NULL, NULL), (2, 'a\\\\b', NULL, NULL, NULL, NULL, NULL), (3, 'a\\\\''b', NULL, NULL, NULL, NULL, NULL), (4, 'line\\nfeed', NULL, NULL, NULL, NULL, NULL), (5, 'tab\\there', NULL, NULL, NULL, NULL, NULL), (6, 'carriage\\rreturn', NULL, NULL, NULL, NULL, NULL), (7, 'NUL\\0byte', NULL, NULL, NULL, NULL, NULL), (8, 'Ctrl-Z\\Zbyte', NULL, NULL, NULL, NULL, NULL), (9, 'caf\u00e9', NULL, NULL, NULL, NULL, NULL), (100, 'typed', 1.20, '2026-11-25', '2026-11-25 12:34:56', TRUE, NULL), (101, 'false', NULL, NULL, NULL, FALSE, 7); SELECT id, s, d, date_col, dt_col, b, n FROM dbt2_dv_escape_probe ORDER BY id (ADBC)",
+      "evidence": {
+        "insert": "INSERT INTO dbt2_dv_escape_probe VALUES (1, 'O''Reilly', NULL, NULL, NULL, NULL, NULL), (2, 'a\\\\b', NULL, NULL, NULL, NULL, NULL), (3, 'a\\\\''b', NULL, NULL, NULL, NULL, NULL), (4, 'line\\nfeed', NULL, NULL, NULL, NULL, NULL), (5, 'tab\\there', NULL, NULL, NULL, NULL, NULL), (6, 'carriage\\rreturn', NULL, NULL, NULL, NULL, NULL), (7, 'NUL\\0byte', NULL, NULL, NULL, NULL, NULL), (8, 'Ctrl-Z\\Zbyte', NULL, NULL, NULL, NULL, NULL), (9, 'caf\u00e9', NULL, NULL, NULL, NULL, NULL), (100, 'typed', 1.20, '2026-11-25', '2026-11-25 12:34:56', TRUE, NULL), (101, 'false', NULL, NULL, NULL, FALSE, 7)",
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\ns: string\n  -- field metadata --\n  sql.column_name: 's'\n  sql.database_type_name: 'VARCHAR'\nd: decimal256(40, 10)\n  -- field metadata --\n  sql.column_name: 'd'\n  sql.database_type_name: 'DECIMAL'\n  sql.precision: '40'\n  sql.scale: '10'\ndate_col: date32[day]\n  -- field metadata --\n  sql.column_name: 'date_col'\n  sql.database_type_name: 'DATE'\ndt_col: timestamp[s]\n  -- field metadata --\n  sql.column_name: 'dt_col'\n  sql.database_type_name: 'DATETIME'\n  sql.fractional_seconds_precision: '0'\nb: int8\n  -- field metadata --\n  sql.column_name: 'b'\n  sql.database_type_name: 'TINYINT'\nn: int32\n  -- field metadata --\n  sql.column_name: 'n'\n  sql.database_type_name: 'INT'",
+        "rows": [
+          {
+            "id": 1,
+            "s": "O'Reilly",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 2,
+            "s": "a\\b",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 3,
+            "s": "a\\'b",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 4,
+            "s": "line\nfeed",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 5,
+            "s": "tab\there",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 6,
+            "s": "carriage\rreturn",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 7,
+            "s": "NUL\u0000byte",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 8,
+            "s": "Ctrl-Z\u001abyte",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 9,
+            "s": "caf\u00e9",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": null,
+            "n": null
+          },
+          {
+            "id": 100,
+            "s": "typed",
+            "d": "1.2000000000",
+            "date_col": "2026-11-25",
+            "dt_col": "2026-11-25T12:34:56",
+            "b": 1,
+            "n": null
+          },
+          {
+            "id": 101,
+            "s": "false",
+            "d": null,
+            "date_col": null,
+            "dt_col": null,
+            "b": 0,
+            "n": 7
+          }
+        ]
+      },
+      "note": "ADBC literal execute/read round-tripped the exact same escaping policy",
+      "observed_at": "2026-11-25T11:13:08.465873+00:00"
+    },
+    {
+      "id": "metadata.information_schema_tables",
+      "area": "metadata",
+      "status": "PASS",
+      "command": "SELECT ... FROM information_schema.tables WHERE table_schema = ?",
+      "evidence": {
+        "sql": "SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE table_schema = ? ORDER BY table_name",
+        "arrow_schema": "table_schema: string\n  -- field metadata --\n  sql.column_name: 'table_schema'\n  sql.database_type_name: 'VARCHAR'\ntable_name: string\n  -- field metadata --\n  sql.column_name: 'table_name'\n  sql.database_type_name: 'VARCHAR'\ntable_type: string\n  -- field metadata --\n  sql.column_name: 'table_type'\n  sql.database_type_name: 'VARCHAR'",
+        "rows": [
+          {
+            "table_schema": "dbt2_driver_validation",
+            "table_name": "dbt2_dv_bind_probe",
+            "table_type": "BASE TABLE"
+          },
+          {
+            "table_schema": "dbt2_driver_validation",
+            "table_name": "dbt2_dv_crud",
+            "table_type": "BASE TABLE"
+          },
+          {
+            "table_schema": "dbt2_driver_validation",
+            "table_name": "dbt2_dv_crud_copy",
+            "table_type": "BASE TABLE"
+          },
+          {
+            "table_schema": "dbt2_driver_validation",
+            "table_name": "dbt2_dv_escape_probe",
+            "table_type": "BASE TABLE"
+          }
+        ]
+      },
+      "note": "Bound information_schema.tables query found the CRUD tables",
+      "observed_at": "2026-11-25T11:13:08.507555+00:00"
+    },
+    {
+      "id": "metadata.information_schema_columns",
+      "area": "metadata",
+      "status": "PASS",
+      "command": "SELECT ... FROM information_schema.columns WHERE table_schema = ? AND table_name = ?",
+      "evidence": {
+        "sql": "SELECT table_name, column_name, ordinal_position, data_type, column_type, is_nullable\n                 FROM information_schema.columns WHERE table_schema = ? AND table_name = ?\n                 ORDER BY ordinal_position",
+        "arrow_schema": "table_name: string\n  -- field metadata --\n  sql.column_name: 'table_name'\n  sql.database_type_name: 'VARCHAR'\ncolumn_name: string\n  -- field metadata --\n  sql.column_name: 'column_name'\n  sql.database_type_name: 'VARCHAR'\nordinal_position: int64\n  -- field metadata --\n  sql.column_name: 'ordinal_position'\n  sql.database_type_name: 'BIGINT'\ndata_type: string\n  -- field metadata --\n  sql.column_name: 'data_type'\n  sql.database_type_name: 'VARCHAR'\ncolumn_type: string\n  -- field metadata --\n  sql.column_name: 'column_type'\n  sql.database_type_name: 'VARCHAR'\nis_nullable: string\n  -- field metadata --\n  sql.column_name: 'is_nullable'\n  sql.database_type_name: 'VARCHAR'",
+        "rows": [
+          {
+            "table_name": "dbt2_dv_crud",
+            "column_name": "id",
+            "ordinal_position": 1,
+            "data_type": "bigint",
+            "column_type": "bigint(20)",
+            "is_nullable": "NO"
+          },
+          {
+            "table_name": "dbt2_dv_crud",
+            "column_name": "note",
+            "ordinal_position": 2,
+            "data_type": "varchar",
+            "column_type": "varchar(64)",
+            "is_nullable": "YES"
+          }
+        ]
+      },
+      "note": "Bound information_schema.columns query returned ordered columns",
+      "observed_at": "2026-11-25T11:13:08.561472+00:00"
+    },
+    {
+      "id": "metadata.adbc_get_objects",
+      "area": "metadata",
+      "status": "PASS",
+      "command": "conn.adbc_get_objects(depth='columns', catalog_filter=<db>, table_name_filter='dbt2_dv_crud')",
+      "evidence": {
+        "arrow_schema": "catalog_name: string\ncatalog_db_schemas: list<item: struct<db_schema_name: string, db_schema_tables: list<item: struct<table_name: string not (... 870 chars omitted)\n  child 0, item: struct<db_schema_name: string, db_schema_tables: list<item: struct<table_name: string not null, tabl (... 858 chars omitted)\n      child 0, db_schema_name: string\n      child 1, db_schema_tables: list<item: struct<table_name: string not null, table_type: string not null, table_columns: list<item (... 808 chars omitted)\n          child 0, item: struct<table_name: string not null, table_type: string not null, table_columns: list<item: struct<co (... 796 chars omitted)\n              child 0, table_name: string not null\n              child 1, table_type: string not null\n              child 2, table_columns: list<item: struct<column_name: string not null, ordinal_position: int32, remarks: string, xdbc_data_ (... 416 chars omitted)\n                  child 0, item: struct<column_name: string not null, ordinal_position: int32, remarks: string, xdbc_data_type: int16 (... 404 chars omitted)\n                      child 0, column_name: string not null\n                      child 1, ordinal_position: int32\n                      child 2, remarks: string\n                      child 3, xdbc_data_type: int16\n                      child 4, xdbc_type_name: string\n                      child 5, xdbc_column_size: int32\n                      child 6, xdbc_decimal_digits: int16\n                      child 7, xdbc_num_prec_radix: int16\n                      child 8, xdbc_nullable: int16\n                      child 9, xdbc_column_def: string\n                      child 10, xdbc_sql_data_type: int16\n                      child 11, xdbc_datetime_sub: int16\n                      child 12, xdbc_char_octet_length: int32\n                      child 13, xdbc_is_nullable: string\n                      child 14, xdbc_scope_catalog: string\n                      child 15, xdbc_scope_schema: string\n                      child 16, xdbc_scope_table: string\n                      child 17, xdbc_is_autoincrement: bool\n                      child 18, xdbc_is_generatedcolumn: bool\n              child 3, table_constraints: list<item: struct<constraint_name: string, constraint_type: string not null, constraint_column_names (... 178 chars omitted)\n                  child 0, item: struct<constraint_name: string, constraint_type: string not null, constraint_column_names: list<item (... 166 chars omitted)\n                      child 0, constraint_name: string\n                      child 1, constraint_type: string not null\n                      child 2, constraint_column_names: list<item: string> not null\n                          child 0, item: string\n                      child 3, constraint_column_usage: list<item: struct<fk_catalog: string, fk_db_schema: string, fk_table: string not null, fk_column_nam (... 20 chars omitted)\n                          child 0, item: struct<fk_catalog: string, fk_db_schema: string, fk_table: string not null, fk_column_name: string n (... 8 chars omitted)\n                              child 0, fk_catalog: string\n                              child 1, fk_db_schema: string\n                              child 2, fk_table: string not null\n                              child 3, fk_column_name: string not null",
+        "rows": [
+          {
+            "catalog_name": "dbt2_driver_validation",
+            "catalog_db_schemas": [
+              {
+                "db_schema_name": "",
+                "db_schema_tables": [
+                  {
+                    "table_name": "dbt2_dv_crud",
+                    "table_type": "BASE TABLE",
+                    "table_columns": [
+                      {
+                        "column_name": "id",
+                        "ordinal_position": 1,
+                        "remarks": "",
+                        "xdbc_data_type": null,
+                        "xdbc_type_name": "bigint",
+                        "xdbc_column_size": null,
+                        "xdbc_decimal_digits": null,
+                        "xdbc_num_prec_radix": 10,
+                        "xdbc_nullable": 0,
+                        "xdbc_column_def": null,
+                        "xdbc_sql_data_type": null,
+                        "xdbc_datetime_sub": null,
+                        "xdbc_char_octet_length": null,
+                        "xdbc_is_nullable": "NO",
+                        "xdbc_scope_catalog": null,
+                        "xdbc_scope_schema": null,
+                        "xdbc_scope_table": null,
+                        "xdbc_is_autoincrement": null,
+                        "xdbc_is_generatedcolumn": null
+                      },
+                      {
+                        "column_name": "note",
+                        "ordinal_position": 2,
+                        "remarks": "",
+                        "xdbc_data_type": null,
+                        "xdbc_type_name": "varchar",
+                        "xdbc_column_size": null,
+                        "xdbc_decimal_digits": null,
+                        "xdbc_num_prec_radix": null,
+                        "xdbc_nullable": 1,
+                        "xdbc_column_def": null,
+                        "xdbc_sql_data_type": null,
+                        "xdbc_datetime_sub": null,
+                        "xdbc_char_octet_length": null,
+                        "xdbc_is_nullable": "YES",
+                        "xdbc_scope_catalog": null,
+                        "xdbc_scope_schema": null,
+                        "xdbc_scope_table": null,
+                        "xdbc_is_autoincrement": null,
+                        "xdbc_is_generatedcolumn": null
+                      }
+                    ],
+                    "table_constraints": null
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "note": "ADBC GetObjects metadata endpoint returned Arrow data",
+      "observed_at": "2026-11-25T11:13:08.646782+00:00"
+    },
+    {
+      "id": "type.bigint.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_bigint (id INT NOT NULL, v BIGINT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_bigint VALUES (1, 9223372036854775807), (2, NULL); SELECT id, v FROM dbt2_dv_bigint ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            9223372036854775807
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:08.749455+00:00"
+    },
+    {
+      "id": "type.bigint.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_bigint ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: int64\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'BIGINT'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "424947494e54"
+          }
+        },
+        "expected_arrow": "int64",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": 9223372036854775807
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow int64; value and NULL preserved",
+      "observed_at": "2026-11-25T11:13:08.765257+00:00"
+    },
+    {
+      "id": "type.largeint.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_largeint (id INT NOT NULL, v LARGEINT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_largeint VALUES (1, 170141183460469231731687303715884105727), (2, NULL); SELECT id, v FROM dbt2_dv_largeint ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "170141183460469231731687303715884105727"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:08.876252+00:00"
+    },
+    {
+      "id": "type.largeint.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_largeint ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: string\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'CHAR'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "43484152"
+          }
+        },
+        "expected_arrow": "decimal128(38,0) or string",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "170141183460469231731687303715884105727"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow string; value and NULL preserved; 128-bit integer exposed as text",
+      "observed_at": "2026-11-25T11:13:08.891031+00:00"
+    },
+    {
+      "id": "type.decimal.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_decimal (id INT NOT NULL, v DECIMAL(38,10)) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_decimal VALUES (1, 12345678901234567890.1234567890), (2, NULL); SELECT id, v FROM dbt2_dv_decimal ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "12345678901234567890.1234567890"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:09.005149+00:00"
+    },
+    {
+      "id": "type.decimal.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_decimal ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: decimal256(40, 10)\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'DECIMAL'\n  sql.precision: '40'\n  sql.scale: '10'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "444543494d414c"
+          },
+          "sql.precision": {
+            "bytes_hex": "3430"
+          },
+          "sql.scale": {
+            "bytes_hex": "3130"
+          }
+        },
+        "expected_arrow": "decimal128(38,10); observed driver may widen precision",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "12345678901234567890.1234567890"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow decimal256(40, 10); value and NULL preserved; precision widened from 38 to 40",
+      "observed_at": "2026-11-25T11:13:09.022419+00:00"
+    },
+    {
+      "id": "type.datetime.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_datetime (id INT NOT NULL, v DATETIME) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_datetime VALUES (1, '2026-11-25 17:35:46'), (2, NULL); SELECT id, v FROM dbt2_dv_datetime ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "2026-11-25T17:35:46"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:09.171517+00:00"
+    },
+    {
+      "id": "type.datetime.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_datetime ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: timestamp[s]\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'DATETIME'\n  sql.fractional_seconds_precision: '0'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "4441544554494d45"
+          },
+          "sql.fractional_seconds_precision": {
+            "bytes_hex": "30"
+          }
+        },
+        "expected_arrow": "timestamp[s] or timestamp[us] (no timezone; DATETIME(6) DDL was rejected by StarRocks 4.1.8)",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "2026-11-25T17:35:46"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow timestamp[s]; value and NULL preserved",
+      "observed_at": "2026-11-25T11:13:09.182944+00:00"
+    },
+    {
+      "id": "type.json.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_json (id INT NOT NULL, v JSON) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_json VALUES (1, PARSE_JSON('{\"a\":1,\"b\":[true,null]}')), (2, NULL); SELECT id, v FROM dbt2_dv_json ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "{\"a\": 1, \"b\": [true, null]}"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:09.286432+00:00"
+    },
+    {
+      "id": "type.json.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_json ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: string\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'CHAR'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "43484152"
+          }
+        },
+        "expected_arrow": "string or Arrow JSON extension",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "{\"a\": 1, \"b\": [true, null]}"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow string; value and NULL preserved",
+      "observed_at": "2026-11-25T11:13:09.302620+00:00"
+    },
+    {
+      "id": "type.array.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_array (id INT NOT NULL, v ARRAY<INT>) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_array VALUES (1, [1, 2, NULL]), (2, NULL); SELECT id, v FROM dbt2_dv_array ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "[1,2,null]"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:09.438584+00:00"
+    },
+    {
+      "id": "type.array.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_array ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: string\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'CHAR'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "43484152"
+          }
+        },
+        "expected_arrow": "list<int> or lossless string fallback",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "[1,2,null]"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow string; value and NULL preserved; textual fallback, not native nested Arrow",
+      "observed_at": "2026-11-25T11:13:09.454230+00:00"
+    },
+    {
+      "id": "type.struct.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_struct (id INT NOT NULL, v STRUCT<a INT, b STRING>) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_struct VALUES (1, named_struct('a', 7, 'b', 'x')), (2, NULL); SELECT id, v FROM dbt2_dv_struct ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "{\"a\":7,\"b\":\"x\"}"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:09.556045+00:00"
+    },
+    {
+      "id": "type.struct.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_struct ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: string\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'CHAR'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "43484152"
+          }
+        },
+        "expected_arrow": "struct or lossless string fallback",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "{\"a\":7,\"b\":\"x\"}"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow string; value and NULL preserved; textual fallback, not native nested Arrow",
+      "observed_at": "2026-11-25T11:13:09.569741+00:00"
+    },
+    {
+      "id": "type.map.starrocks",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "CREATE TABLE dbt2_dv_map (id INT NOT NULL, v MAP<STRING,INT>) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_map VALUES (1, map('k', 9)), (2, NULL); SELECT id, v FROM dbt2_dv_map ORDER BY id (PyMySQL baseline)",
+      "evidence": {
+        "rows": [
+          [
+            1,
+            "{\"k\":9}"
+          ],
+          [
+            2,
+            null
+          ]
+        ]
+      },
+      "note": "StarRocks stored and returned the value",
+      "observed_at": "2026-11-25T11:13:09.664614+00:00"
+    },
+    {
+      "id": "type.map.adbc",
+      "area": "Arrow mappings",
+      "status": "PASS",
+      "command": "SELECT id, v FROM dbt2_dv_map ORDER BY id (ADBC fetch_arrow_table)",
+      "evidence": {
+        "arrow_schema": "id: int32\n  -- field metadata --\n  sql.column_name: 'id'\n  sql.database_type_name: 'INT'\nv: string\n  -- field metadata --\n  sql.column_name: 'v'\n  sql.database_type_name: 'CHAR'",
+        "field_metadata": {
+          "sql.column_name": {
+            "bytes_hex": "76"
+          },
+          "sql.database_type_name": {
+            "bytes_hex": "43484152"
+          }
+        },
+        "expected_arrow": "map or lossless string fallback",
+        "native_nested_arrow": false,
+        "rows": [
+          {
+            "id": 1,
+            "v": "{\"k\":9}"
+          },
+          {
+            "id": 2,
+            "v": null
+          }
+        ]
+      },
+      "note": "Arrow string; value and NULL preserved; textual fallback, not native nested Arrow",
+      "observed_at": "2026-11-25T11:13:09.680694+00:00"
+    },
+    {
+      "id": "multi_statement.default_rejects",
+      "area": "multi-statement",
+      "status": "FAIL",
+      "command": "SELECT 1 AS a; SELECT 2 AS b (default URI)",
+      "evidence": {
+        "type": "OperationalError",
+        "message": "IO: [MySQL] failed to prepare statement: driver: bad connection",
+        "status_code": 10,
+        "vendor_code": "None",
+        "sqlstate": "None"
+      },
+      "note": "Multiple statements are rejected by default and the connection remains usable",
+      "observed_at": "2026-11-25T11:13:09.682920+00:00"
+    },
+    {
+      "id": "multi_statement.enabled_first_result",
+      "area": "multi-statement",
+      "status": "FAIL",
+      "command": "SELECT 1 AS a; SELECT 2 AS b (?multiStatements=true)",
+      "evidence": {
+        "type": "OperationalError",
+        "message": "IO: [MySQL] failed to create record reader: failed to execute query: commands out of sync. You can't run this command now",
+        "status_code": 10,
+        "vendor_code": "None",
+        "sqlstate": "None"
+      },
+      "note": "Opt-in executes statements; DBAPI exposes the first result and no nextset",
+      "observed_at": "2026-11-25T11:13:09.694704+00:00"
+    },
+    {
+      "id": "multi_statement.script_side_effects",
+      "area": "multi-statement",
+      "status": "PASS",
+      "command": "executescript(CREATE TABLE ...; INSERT ...) with multiStatements=true",
+      "evidence": {
+        "script": "CREATE TABLE dbt2_dv_script_probe (id INT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\"); INSERT INTO dbt2_dv_script_probe VALUES (7);",
+        "rows": [
+          {
+            "id": 7
+          }
+        ]
+      },
+      "note": "DDL and DML in one script both took effect",
+      "observed_at": "2026-11-25T11:13:09.796115+00:00"
+    },
+    {
+      "id": "error.missing_table",
+      "area": "errors",
+      "status": "PASS",
+      "command": "SELECT * FROM dbt2_dv_table_that_does_not_exist",
+      "evidence": {
+        "error": {
+          "type": "ProgrammingError",
+          "message": "INVALID_ARGUMENT: [MySQL] failed to prepare statement: Error 5502 (42602): Getting analyzing error. Detail message: Unknown table 'dbt2_driver_validation.dbt2_dv_table_that_does_not_exist'.. SQLSTATE: 42602",
+          "status_code": 5,
+          "vendor_code": "None",
+          "sqlstate": 42602
+        },
+        "connection_reusable": [
+          {
+            "ok": 1
+          }
+        ]
+      },
+      "note": "Server SQL error surfaced as an ADBC Error; connection remained usable",
+      "observed_at": "2026-11-25T11:13:09.816807+00:00"
+    },
+    {
+      "id": "error.authentication",
+      "area": "errors",
+      "status": "PASS",
+      "command": "ADBC connect with root:<redacted>",
+      "evidence": {
+        "type": "ProgrammingError",
+        "message": "UNAUTHENTICATED: [MySQL] failed to ping database: Error 1045 (28000): Access denied for user 'root' (using password: YES). SQLSTATE: 28000",
+        "status_code": 13,
+        "vendor_code": "None",
+        "sqlstate": 28000
+      },
+      "note": "Authentication failure surfaced as an ADBC Error",
+      "observed_at": "2026-11-25T11:13:09.818773+00:00"
+    },
+    {
+      "id": "cancel.sleep_control",
+      "area": "cancellation",
+      "status": "PASS",
+      "command": "SELECT SLEEP(0.1) (PyMySQL)",
+      "evidence": {
+        "elapsed_seconds": 0.005166707909666002
+      },
+      "note": "StarRocks SLEEP(0.1) returned in about 0.01s; it is not a usable delay primitive",
+      "observed_at": "2026-11-25T11:13:09.827237+00:00"
+    },
+    {
+      "id": "cancel.statement",
+      "area": "cancellation",
+      "status": "FAIL",
+      "command": "SELECT SUM(a.v * b.v) AS total FROM dbt2_dv_cancel_probe a CROSS JOIN dbt2_dv_cancel_probe b; statement.adbc_cancel() after 0.5s",
+      "evidence": {
+        "baseline_sql": "SELECT SUM(a.v * b.v) AS total FROM dbt2_dv_cancel_probe a CROSS JOIN dbt2_dv_cancel_probe b",
+        "baseline_elapsed_seconds": 0.03031945799011737,
+        "target_seconds": 60.0,
+        "cancel_call": "returned",
+        "cancel_call_seconds": 3.058300353586674e-05,
+        "rows": [
+          {
+            "total": 8287713987921
+          }
+        ],
+        "elapsed_seconds": 7.101858624955639,
+        "query_thread_finished": true
+      },
+      "note": "Cancellation returned but the query completed successfully",
+      "observed_at": "2026-11-25T11:13:18.639186+00:00"
+    },
+    {
+      "id": "cancel.connection",
+      "area": "cancellation",
+      "status": "FAIL",
+      "command": "SELECT SUM(a.v * b.v) AS total FROM dbt2_dv_cancel_probe a CROSS JOIN dbt2_dv_cancel_probe b; connection.adbc_cancel() after 0.5s",
+      "evidence": {
+        "baseline_sql": "SELECT SUM(a.v * b.v) AS total FROM dbt2_dv_cancel_probe a CROSS JOIN dbt2_dv_cancel_probe b",
+        "baseline_elapsed_seconds": 0.022196208010427654,
+        "target_seconds": 60.0,
+        "cancel_call": "returned",
+        "cancel_call_seconds": 2.37500062212348e-05,
+        "rows": [
+          {
+            "total": 8287713987921
+          }
+        ],
+        "elapsed_seconds": 6.190753708942793,
+        "query_thread_finished": true
+      },
+      "note": "Cancellation returned but the query completed successfully",
+      "observed_at": "2026-11-25T11:13:26.297659+00:00"
+    },
+    {
+      "id": "tls.mysql_protocol",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?tls=true; SSL_CERT_FILE=/Users/liangyaohui/Documents/workspace/dbt-starrocks/.agents/worktrees/dsh-fb9f8e0d-20af/dbt2/driver-validation/artifacts/tls/starrocks.crt; SELECT 1",
+      "evidence": {
+        "result": {
+          "connected": true,
+          "rows": [
+            {
+              "ok": 1
+            }
+          ],
+          "exit_code": 0
+        },
+        "ca_sha256": "3d681ad8003b1a1ded09acb9a216f588fcb6b1e5e9d894db4ea747536d37d51f",
+        "certificate_verification": "Go system roots with SSL_CERT_FILE"
+      },
+      "note": "tls=true completed a verified TLS handshake and query using the test CA",
+      "observed_at": "2026-11-25T11:13:26.473495+00:00"
+    },
+    {
+      "id": "tls.untrusted_ca_rejected",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?tls=true; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "OperationalError",
+        "message": "IO: [MySQL] failed to ping database: tls: failed to verify certificate: x509: certificate signed by unknown authority",
+        "exit_code": 0
+      },
+      "note": "The same self-signed server certificate was rejected without the test CA",
+      "observed_at": "2026-11-25T11:13:26.627579+00:00"
+    },
+    {
+      "id": "tls.skip_verify",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://...?tls=skip-verify; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": true,
+        "rows": [
+          {
+            "ok": 1
+          }
+        ],
+        "exit_code": 0
+      },
+      "note": "tls=skip-verify is recognized",
+      "observed_at": "2026-11-25T11:13:26.794352+00:00"
+    },
+    {
+      "id": "tls.preferred_tls_server",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://...?tls=preferred against TLS-enabled StarRocks; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": true,
+        "rows": [
+          {
+            "ok": 1
+          }
+        ],
+        "exit_code": 0
+      },
+      "note": "tls=preferred connects when the server advertises TLS (without certificate verification)",
+      "observed_at": "2026-11-25T11:13:26.953080+00:00"
+    },
+    {
+      "id": "tls.custom_config_unregistered",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://...?tls=starrocks-test-ca (no RegisterTLSConfig call)",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to create database: failed to parse DSN for UTC settings: invalid value / unknown config name: starrocks-test-ca",
+        "exit_code": 0
+      },
+      "note": "A custom TLS config name cannot be used unless registered inside the Go driver process",
+      "observed_at": "2026-11-25T11:13:27.091431+00:00"
+    },
+    {
+      "id": "tls.ssl_ca_unrecognized",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?ssl_ca=%2FUsers%2Fliangyaohui%2FDocuments%2Fworkspace%2Fdbt-starrocks%2F.agents%2Fworktrees%2Fdsh-fb9f8e0d-20af%2Fdbt2%2Fdriver-validation%2Fartifacts%2Ftls%2Fstarrocks.crt; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to ping database: Error 1064 (HY000): Getting syntax error at line 1, column 13. Detail message: Unexpected input '/', the most similar input is {a legal identifier}.. SQLSTATE: HY000",
+        "exit_code": 0
+      },
+      "note": "ssl_ca is not a recognized go-sql-driver option",
+      "observed_at": "2026-11-25T11:13:27.233077+00:00"
+    },
+    {
+      "id": "tls.ssl_cert_unrecognized",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?ssl_cert=/nonexistent/client.pem; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to create database: failed to parse DSN for UTC settings: invalid DSN: did you forget to escape a param value?",
+        "exit_code": 0
+      },
+      "note": "ssl_cert is not a recognized go-sql-driver option",
+      "observed_at": "2026-11-25T11:13:27.378942+00:00"
+    },
+    {
+      "id": "tls.ssl_key_unrecognized",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?ssl_key=/nonexistent/client.pem; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to create database: failed to parse DSN for UTC settings: invalid DSN: did you forget to escape a param value?",
+        "exit_code": 0
+      },
+      "note": "ssl_key is not a recognized go-sql-driver option",
+      "observed_at": "2026-11-25T11:13:27.506331+00:00"
+    },
+    {
+      "id": "tls.tls_ca_unrecognized",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?tls_ca=/nonexistent/client.pem; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to create database: failed to parse DSN for UTC settings: invalid DSN: did you forget to escape a param value?",
+        "exit_code": 0
+      },
+      "note": "tls_ca is not a recognized go-sql-driver option",
+      "observed_at": "2026-11-25T11:13:27.630696+00:00"
+    },
+    {
+      "id": "tls.sslrootcert_unrecognized",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://root@127.0.0.1:19030/dbt2_driver_validation?sslrootcert=/nonexistent/client.pem; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to create database: failed to parse DSN for UTC settings: invalid DSN: did you forget to escape a param value?",
+        "exit_code": 0
+      },
+      "note": "sslrootcert is not a recognized go-sql-driver option",
+      "observed_at": "2026-11-25T11:13:27.755607+00:00"
+    },
+    {
+      "id": "tls.native_ssl_params_unrecognized",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "ADBC connect mysql://...?tls=true&ssl_ca=<path>&ssl_cert=<path>&ssl_key=<path>; SSL_CERT_FILE unset",
+      "evidence": {
+        "connected": false,
+        "type": "ProgrammingError",
+        "message": "INVALID_ARGUMENT: [MySQL] failed to create database: failed to parse DSN for UTC settings: invalid DSN: did you forget to escape a param value?",
+        "exit_code": 0
+      },
+      "note": "The native ssl_ca/ssl_cert/ssl_key URI parameter set is rejected; individual ssl_* options are unrecognized",
+      "observed_at": "2026-11-25T11:13:27.888167+00:00"
+    },
+    {
+      "id": "tls.preferred_plaintext_fallback",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "MySQL 5.7.44 --skip-ssl; ADBC connect mysql://...?tls=preferred",
+      "evidence": {
+        "image": "mysql@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb",
+        "server_args": [
+          "--skip-ssl"
+        ],
+        "version": "5.7.44",
+        "baseline_ssl_status": [
+          [
+            "Ssl_cipher",
+            ""
+          ]
+        ],
+        "probes": {
+          "preferred": {
+            "connected": true,
+            "rows": [
+              {
+                "version": "5.7.44"
+              }
+            ],
+            "ssl_status": [
+              {
+                "Variable_name": "Ssl_cipher",
+                "Value": ""
+              }
+            ]
+          },
+          "true": {
+            "connected": false,
+            "type": "OperationalError",
+            "message": "IO: [MySQL] failed to ping database: TLS requested but server does not support TLS"
+          }
+        }
+      },
+      "note": "tls=preferred falls back to plaintext when TLS is not advertised",
+      "observed_at": "2026-11-25T11:13:27.888517+00:00"
+    },
+    {
+      "id": "tls.true_plaintext_rejected",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "MySQL 5.7.44 --skip-ssl; ADBC connect mysql://...?tls=true",
+      "evidence": {
+        "connected": false,
+        "type": "OperationalError",
+        "message": "IO: [MySQL] failed to ping database: TLS requested but server does not support TLS"
+      },
+      "note": "tls=true correctly refuses a server that does not support TLS",
+      "observed_at": "2026-11-25T11:13:27.888525+00:00"
+    },
+    {
+      "id": "tls.server_cipher_status",
+      "area": "TLS",
+      "status": "PASS",
+      "command": "SHOW STATUS LIKE 'Ssl_cipher' on cleartext connection",
+      "evidence": {
+        "rows": []
+      },
+      "note": "StarRocks does not expose a cipher row here; TLS proof uses handshake/CA controls",
+      "observed_at": "2026-11-25T11:13:27.894206+00:00"
+    }
+  ]
+}

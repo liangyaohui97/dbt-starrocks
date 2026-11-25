@@ -1,0 +1,6 @@
+id,customer_id,order_date,amount,status,note
+1,101,2026-01-01,10.50,new,plain
+2,102,2026-01-02,20.25,paid,"O'Reilly"
+3,101,2026-01-03,30.75,paid,"path\to
+file"
+4,103,,40.00,shipped,

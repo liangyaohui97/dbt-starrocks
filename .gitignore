@@ -138,3 +138,7 @@ dmypy.json
 # Cython debug symbols
 cython_debug/
 .idea
+
+# Retained native dbt 2.0 acceptance output
+dbt2/acceptance/acceptance-artifacts-*
+dbt2/acceptance/logs/

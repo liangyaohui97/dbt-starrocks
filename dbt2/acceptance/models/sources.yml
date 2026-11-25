@@ -1,0 +1,14 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Seed relation used to exercise source freshness
+    schema: "{{ target.schema }}"
+    tables:
+      - name: orders_seed
+        config:
+          loaded_at_query: "select current_timestamp()"
+          freshness:
+            warn_after:
+              count: 1
+              period: day

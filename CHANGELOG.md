@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Experimental native dbt Core 2.0 StarRocks adapter patch, including Rust ADBC integration, profile support, typed configs, metadata/type handling, and embedded Jinja macros; see [dbt2/README.md](<dbt2/README.md>)
+- Reproducible MySQL ADBC 0.8.0 × StarRocks 4.1.8 validation evidence and a non-bind literal seed loader, because the server rejects prepared statements with Error 1295
+- End-to-end native dbt 2.0 acceptance on StarRocks 4.1.8: debug, seed, table/view/incremental, tests, freshness, snapshot, build, and docs generation all pass
 - Model contract enforcement: with `contract.enforced: true`, table, incremental and view builds fail when the model's columns or data types differ from the YAML definition
 - dbt's warnings for unsupported and unenforced constraints on contracted tables
 - `primary_key` constraints (column- or model-level) on contracted models automatically derive a `PRIMARY KEY` table type and key columns
@@ -27,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of silently appending or upserting.
 
 ### Changed
+- The PyPI adapter now explicitly requires `dbt-core<2.0.0`. dbt Core 2.x is a Rust rewrite and cannot load this Python plugin; native support is tracked separately under `dbt2/`
 - `incremental_strategy='default'`, which is also used when `incremental_strategy` is not
   set, will be deprecated in a future release. It is still fully supported; each run now
   logs an info-level notice. Its effect depends on the table type (it upserts into PRIMARY
@@ -41,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed there with a database error.
 
 ### Fixed
+- Blank or whitespace-only profile `version` values now trigger StarRocks server-version detection instead of silently disabling version gates
+- `StarRocksCredentials` now runs dataclass post-initialization validation when constructed with keyword arguments, enforcing the `database`/`schema` alias rule
 - Relations in an external catalog with a dotted (nested Iceberg) namespace, such as
   `bronze.nz_stats.census`, render the namespace as one quoted name:
   `` `iceberg_catalog`.`bronze.nz_stats.census`.`my_table` ``. The namespace was split on `.`

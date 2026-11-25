@@ -58,8 +58,10 @@ setup(
     include_package_data=True,
     install_requires=[
         # dbt-core < 1.12 pins mashumaro < 3.15, which fails at import time on Python 3.14
-        "dbt-core>=1.9.0; python_version < '3.14'",
-        "dbt-core>=1.12.0; python_version >= '3.14'",
+        # dbt Core 2.x is a Rust rewrite and does not load Python adapter plugins.
+        # Keep the PyPI artifact on the supported Core 1.x line.
+        "dbt-core>=1.9.0,<2.0.0; python_version < '3.14'",
+        "dbt-core>=1.12.0,<2.0.0; python_version >= '3.14'",
         "mysql-connector-python>=8.1",
     ],
     zip_safe=False,

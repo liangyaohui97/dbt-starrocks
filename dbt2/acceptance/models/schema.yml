@@ -1,0 +1,35 @@
+version: 2
+
+models:
+  - name: orders_table
+    description: Primary-key table built by the native dbt 2.0 adapter
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: id
+        data_type: bigint
+        constraints:
+          - type: primary_key
+      - name: customer_id
+        data_type: bigint
+      - name: order_date
+        data_type: date
+      - name: amount
+        data_type: decimal(12, 2)
+      - name: status
+        data_type: varchar(32)
+    data_tests:
+      - unique:
+          column_name: id
+      - not_null:
+          column_name: id
+
+  - name: orders_incremental
+    description: Incremental merge emulated by PRIMARY KEY upsert
+
+seeds:
+  - name: orders_seed
+    config:
+      column_types:
+        amount: decimal(12, 2)
