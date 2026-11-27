@@ -3759,3 +3759,784 @@ index b3b91ce..0ed89bf 100644
 +        | StarRocks => &GENERIC,
      }
  }
+diff --git a/crates/dbt-adapter/src/metadata/starrocks.rs b/crates/dbt-adapter/src/metadata/starrocks.rs
+new file mode 100644
+index 0000000..c5d3aa0
+--- /dev/null
++++ b/crates/dbt-adapter/src/metadata/starrocks.rs
+@@ -0,0 +1,365 @@
++pub(crate) mod async_task;
++pub mod capabilities;
++#[cfg(test)]
++mod test_support;
++
++// StarRocks metadata adapter.
++//
++// Provides the schema-creation preflight (`create_schemas_if_not_exists` ->
++// `starrocks__create_schema`), per-relation schema fetch for unit tests and
++// contracts (`list_relations_schemas_inner`, via a zero-row probe — the
++// MySQL ADBC driver is expected to return a result schema for empty probes; this remains unverified), and
++// catalog parsing for `compile --write-catalog`
++// (`build_schemas_from_stats_sql` / `build_columns_from_get_columns` over the
++// RecordBatch produced by `starrocks__get_catalog`). Relation-cache hydration is
++// intentionally empty, so dbt falls back to the per-relation
++// `list_relations_without_caching` / `get_relation` macros. Freshness without
++// an explicit field or query uses the table's information_schema update time.
++
++use crate::AdapterEngine;
++use crate::adapter::adapter_impl::AdapterImpl;
++use crate::connection::AdapterConnectionFactory;
++use crate::errors::{AdapterError, AdapterErrorKind, AsyncAdapterResult, Cancellable};
++use crate::{AdapterResult, metadata::*, record_batch::RecordBatchExt};
++use arrow_schema::Schema;
++use dbt_adbc::{Connection, QueryCtx};
++use dbt_common::cancellation::CancellationToken;
++
++use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
++
++use dbt_adapter_core::ExecutionPhase;
++use dbt_schemas::schemas::{
++    legacy_catalog::{CatalogNodeStats, CatalogTable, ColumnMetadata, TableMetadata},
++    relations::base::{BaseRelation, RelationPattern},
++};
++use indexmap::IndexMap;
++use minijinja::State;
++
++use std::collections::btree_map::Entry;
++use std::collections::{BTreeMap, HashMap};
++use std::future;
++use std::sync::Arc;
++
++fn freshness_sql(catalog: &str, schema: &str, table: &str) -> String {
++    use std::fmt::Write as _;
++
++    // Hex literals keep the predicates independent of NO_BACKSLASH_ESCAPES.
++    let text_literal = |value: &str| {
++        let mut literal = String::from("cast(x'");
++        for byte in value.bytes() {
++            write!(literal, "{byte:02x}").expect("writing to a String cannot fail");
++        }
++        literal.push_str("' as varchar)");
++        literal
++    };
++    let catalog = catalog.replace('`', "``");
++    let schema = text_literal(schema);
++    let table = text_literal(table);
++    format!(
++        "select table_type, cast(unix_timestamp(update_time) as bigint) as updated_at \
++         from `{catalog}`.information_schema.tables \
++         where table_schema = {schema} and table_name = {table}"
++    )
++}
++
++pub struct StarRocksMetadataAdapter {
++    adapter: AdapterImpl,
++}
++
++impl StarRocksMetadataAdapter {
++    pub fn new(engine: Arc<dyn AdapterEngine>) -> Self {
++        let adapter = AdapterImpl::new(engine, None);
++        Self { adapter }
++    }
++}
++
++impl MetadataAdapter for StarRocksMetadataAdapter {
++    fn adapter_type(&self) -> AdapterType {
++        self.adapter.adapter_type()
++    }
++
++    fn build_schemas_from_stats_sql(
++        &self,
++        stats_sql_result: Arc<RecordBatch>,
++    ) -> AdapterResult<BTreeMap<String, CatalogTable>> {
++        if stats_sql_result.num_rows() == 0 {
++            return Ok(BTreeMap::new());
++        }
++
++        let table_catalogs = stats_sql_result.column_values::<StringArray>("table_database")?;
++        let table_schemas = stats_sql_result.column_values::<StringArray>("table_schema")?;
++        let table_names = stats_sql_result.column_values::<StringArray>("table_name")?;
++        let data_types = stats_sql_result.column_values::<StringArray>("table_type")?;
++        let comments = stats_sql_result.column_values::<StringArray>("table_comment")?;
++        let table_owners = stats_sql_result.column_values::<StringArray>("table_owner")?;
++
++        let mut result = BTreeMap::<String, CatalogTable>::new();
++
++        for i in 0..table_catalogs.len() {
++            let catalog = table_catalogs.value(i);
++            let schema = table_schemas.value(i);
++            let table = table_names.value(i);
++            let data_type = data_types.value(i);
++            let comment = comments.value(i);
++            let owner = table_owners.value(i);
++
++            let fully_qualified_name = if catalog.is_empty() {
++                format!("{schema}.{table}").to_lowercase()
++            } else {
++                format!("{catalog}.{schema}.{table}").to_lowercase()
++            };
++
++            let entry = result.entry(fully_qualified_name.clone());
++
++            if matches!(entry, Entry::Vacant(_)) {
++                let node_metadata = TableMetadata {
++                    materialization_type: data_type.to_string(),
++                    schema: schema.to_string(),
++                    name: table.to_string(),
++                    database: Some(catalog.to_string()),
++                    comment: match comment {
++                        "" => None,
++                        _ => Some(comment.to_string()),
++                    },
++                    owner: Some(owner.to_string()),
++                };
++
++                let no_stats = CatalogNodeStats {
++                    id: "has_stats".to_string(),
++                    label: "Has Stats?".to_string(),
++                    value: serde_json::Value::Bool(false),
++                    description: Some(
++                        "Indicates whether there are statistics for this table".to_string(),
++                    ),
++                    include: false,
++                };
++
++                let node = CatalogTable {
++                    metadata: node_metadata,
++                    columns: IndexMap::new(),
++                    stats: BTreeMap::from([("has_stats".to_string(), no_stats)]),
++                    unique_id: None,
++                };
++                result.insert(fully_qualified_name.clone(), node);
++            }
++        }
++        Ok(result)
++    }
++
++    fn build_columns_from_get_columns(
++        &self,
++        stats_sql_result: Arc<RecordBatch>,
++    ) -> AdapterResult<BTreeMap<String, BTreeMap<String, ColumnMetadata>>> {
++        if stats_sql_result.num_rows() == 0 {
++            return Ok(BTreeMap::new());
++        }
++
++        let table_catalogs = stats_sql_result.column_values::<StringArray>("table_database")?;
++        let table_schemas = stats_sql_result.column_values::<StringArray>("table_schema")?;
++        let table_names = stats_sql_result.column_values::<StringArray>("table_name")?;
++
++        let column_names = stats_sql_result.column_values::<StringArray>("column_name")?;
++        let column_indices = stats_sql_result.column_values::<Int64Array>("column_index")?;
++        let column_types = stats_sql_result.column_values::<StringArray>("column_type")?;
++        let column_comments = stats_sql_result.column_values::<StringArray>("column_comment")?;
++
++        let mut columns_by_relation = BTreeMap::new();
++
++        for i in 0..table_catalogs.len() {
++            let catalog = table_catalogs.value(i);
++            let schema = table_schemas.value(i);
++            let table = table_names.value(i);
++
++            let fully_qualified_name = if catalog.is_empty() {
++                format!("{schema}.{table}").to_lowercase()
++            } else {
++                format!("{catalog}.{schema}.{table}").to_lowercase()
++            };
++
++            let column_name = column_names.value(i);
++            let column_index = column_indices.value(i);
++            let column_type = column_types.value(i);
++            let column_comment = column_comments.value(i);
++
++            let column = ColumnMetadata {
++                name: column_name.to_string(),
++                index: i128::from(column_index),
++                data_type: column_type.to_string(),
++                comment: match column_comment {
++                    "" => None,
++                    _ => Some(column_comment.to_string()),
++                },
++            };
++
++            columns_by_relation
++                .entry(fully_qualified_name.clone())
++                .or_insert(BTreeMap::new())
++                .insert(column_name.to_string(), column);
++        }
++        Ok(columns_by_relation)
++    }
++
++    fn list_relations_schemas_inner(
++        &self,
++        unique_id: Option<String>,
++        phase: Option<ExecutionPhase>,
++        relations: &[Arc<dyn BaseRelation>],
++        item_span_operation_id: Option<&str>,
++        token: CancellationToken,
++    ) -> AsyncAdapterResult<'_, HashMap<String, AdapterResult<Arc<Schema>>>> {
++        type Acc = HashMap<String, AdapterResult<Arc<Schema>>>;
++
++        // StarRocks uses two-part internal names and three-part external-catalog names. The
++        // Arrow schema comes straight from a zero-row probe. The MySQL ADBC
++        // driver must return the result-set schema for empty results; this remains
++        // unverified against StarRocks. The probe
++        // must render the name exactly as materializations do (quote policy
++        // included): under the default policy objects are created quoted, so an
++        // unquoted probe would uppercase-resolve to a different name. The
++        // HashMap key must match `relation.semantic_fqn()`, so both forms are
++        // carried as a tuple.
++        let keys: Vec<(String, String)> = relations
++            .iter()
++            .map(|relation| (relation.semantic_fqn(), relation.render_self_as_str()))
++            .collect();
++
++        let factory = Box::new(AdapterConnectionFactory::new(self.adapter.engine().clone()));
++
++        let adapter = self.adapter.clone();
++        let token_clone = token.clone();
++        let map_f = move |conn: &'_ mut dyn Connection,
++                          key: &(String, String)|
++              -> AdapterResult<Arc<Schema>> {
++            let (_semantic_fqn, sql_name) = key;
++            let sql = format!("select * from {sql_name} where false limit 0");
++            let mut ctx = QueryCtx::default().with_desc("Get table schema");
++            if let Some(node_id) = unique_id.clone() {
++                ctx = ctx.with_node_id(&node_id);
++            }
++            if let Some(phase) = phase {
++                ctx = ctx.with_phase(phase.as_str());
++            }
++            let (_, table) = adapter.query(&ctx, conn, &sql, None, token_clone.clone())?;
++            Ok(table.original_record_batch().schema())
++        };
++
++        let reduce_f = |acc: &mut Acc,
++                        key: (String, String),
++                        schema: AdapterResult<Arc<Schema>>|
++         -> Result<(), Cancellable<AdapterError>> {
++            let (semantic_fqn, _sql_name) = key;
++            acc.insert(semantic_fqn, schema);
++            Ok(())
++        };
++
++        run_schema_cache_map_reduce(
++            factory,
++            keys,
++            item_span_operation_id,
++            map_f,
++            reduce_f,
++            None,
++            token,
++        )
++    }
++
++    fn list_relations_schemas_by_patterns_inner(
++        &self,
++        _patterns: &[RelationPattern],
++        _token: CancellationToken,
++    ) -> AsyncAdapterResult<'_, Vec<(String, AdapterResult<RelationSchemaPair>)>> {
++        let err = AdapterError::new(
++            AdapterErrorKind::NotSupported,
++            "list_relations_schemas_by_patterns is not yet implemented for the StarRocks metadata adapter",
++        );
++        Box::pin(future::ready(Err(Cancellable::Error(err))))
++    }
++
++    fn freshness_inner(
++        &self,
++        relations: &[Arc<dyn BaseRelation>],
++        token: CancellationToken,
++    ) -> AsyncAdapterResult<'_, BTreeMap<String, MetadataFreshness>> {
++        let factory = Box::new(AdapterConnectionFactory::new(self.adapter.engine().clone()));
++        let adapter = self.adapter.clone();
++        let query_token = token.clone();
++        let map = move |conn: &mut dyn Connection, relation: &Arc<dyn BaseRelation>| {
++            let catalog = relation.database_as_resolved_str()?;
++            let catalog = if catalog.is_empty() {
++                "default_catalog"
++            } else {
++                &catalog
++            };
++            let sql = freshness_sql(
++                catalog,
++                &relation.schema_as_resolved_str()?,
++                &relation.identifier_as_resolved_str()?,
++            );
++            let ctx = QueryCtx::default().with_desc("Get table freshness");
++            let (_, table) = adapter.query(&ctx, conn, &sql, None, query_token.clone())?;
++            let batch = table.original_record_batch();
++            if batch.num_rows() == 0 {
++                return Ok(None);
++            }
++            if batch.column_values::<StringArray>("table_type")?.value(0) == "VIEW" {
++                // The freshness task supplies the observation time for logical views.
++                return MetadataFreshness::from_secs(0, true).map(Some);
++            }
++            let updated_at = batch.column_values::<Int64Array>("updated_at")?;
++            if updated_at.is_null(0) {
++                return Ok(None);
++            }
++            MetadataFreshness::from_secs(updated_at.value(0), false).map(Some)
++        };
++        let reduce = |acc: &mut BTreeMap<String, MetadataFreshness>,
++                      relation: Arc<dyn BaseRelation>,
++                      result: AdapterResult<Option<MetadataFreshness>>| {
++            if let Some(freshness) = result? {
++                acc.insert(relation.semantic_fqn(), freshness);
++            }
++            Ok(())
++        };
++        MapReduce::new(factory, Box::new(map), Box::new(reduce), None)
++            .run(Arc::new(relations.to_vec()), token)
++    }
++
++    fn create_schemas_if_not_exists(
++        &self,
++        state: &State<'_, '_>,
++        catalog_schemas: Vec<(String, String, String)>,
++    ) -> AdapterResult<Vec<(String, String, String, AdapterResult<()>)>> {
++        create_schemas_if_not_exists(&self.adapter, self, state, catalog_schemas)
++    }
++
++    fn supports_relation_progress(&self) -> bool {
++        false
++    }
++
++    fn list_relations_in_parallel_inner(
++        &self,
++        _db_schemas: &[CatalogAndSchema],
++        _token: CancellationToken,
++        _report_progress: bool,
++    ) -> AsyncAdapterResult<'_, BTreeMap<CatalogAndSchema, AdapterResult<RelationVec>>> {
++        // Cache hydration not implemented: dbt falls back to per-relation
++        // `list_relations_without_caching` / `get_relation` macros.
++        let future = async move { Ok(BTreeMap::new()) };
++        Box::pin(future)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::freshness_sql;
++
++    #[test]
++    fn starrocks_freshness_qualifies_catalog_and_encodes_names() {
++        assert_eq!(
++            freshness_sql("ice`berg", "ns.child", "o'rders"),
++            "select table_type, cast(unix_timestamp(update_time) as bigint) as updated_at \
++             from `ice``berg`.information_schema.tables \
++             where table_schema = cast(x'6e732e6368696c64' as varchar) \
++             and table_name = cast(x'6f277264657273' as varchar)"
++        );
++    }
++}
+diff --git a/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
+new file mode 100644
+index 0000000..d08410e
+--- /dev/null
++++ b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
+@@ -0,0 +1,124 @@
++use crate::adapter::adapter_impl::AdapterImpl;
++use crate::errors::{AdapterError, AdapterErrorKind};
++use crate::query_ctx::{node_id_from_state, query_ctx_from_state};
++use crate::record_batch::RecordBatchExt;
++use crate::{AdapterEngine, AdapterResult};
++use arrow::array::StringArray;
++use dbt_adbc::QueryCtx;
++use dbt_common::cancellation::CancellationToken;
++use minijinja::State;
++use std::collections::HashMap;
++use std::sync::{Arc, LazyLock, RwLock};
++
++#[derive(Debug, Clone)]
++pub struct StarRocksCapabilities {
++    pub server_version: String,
++}
++static CAPABILITIES: LazyLock<RwLock<HashMap<usize, Arc<StarRocksCapabilities>>>> =
++    LazyLock::new(|| RwLock::new(HashMap::new()));
++
++pub fn server_capabilities(
++    adapter: &AdapterImpl,
++    state: &State,
++    token: CancellationToken,
++) -> AdapterResult<Arc<StarRocksCapabilities>> {
++    let engine = adapter.engine();
++    let engine_key = Arc::as_ptr(&engine) as *const () as usize;
++    if let Some(cached) = CAPABILITIES.read().unwrap().get(&engine_key).cloned() {
++        return Ok(cached);
++    }
++    let ctx = query_ctx_from_state(state)?.with_desc("StarRocks capability probe");
++    let mut conn = adapter.borrow_tlocal_connection(Some(state), node_id_from_state(state))?;
++    let version = probe_version(engine.as_ref(), conn.as_mut(), &ctx, token)?.ok_or_else(|| {
++        AdapterError::new(
++            AdapterErrorKind::UnexpectedResult,
++            "StarRocks current_version() returned no rows",
++        )
++    })?;
++    let value = Arc::new(StarRocksCapabilities {
++        server_version: version,
++    });
++    CAPABILITIES
++        .write()
++        .unwrap()
++        .insert(engine_key, value.clone());
++    Ok(value)
++}
++
++fn probe_version(
++    engine: &dyn AdapterEngine,
++    conn: &mut dyn dbt_adbc::Connection,
++    ctx: &QueryCtx,
++    token: CancellationToken,
++) -> AdapterResult<Option<String>> {
++    let batch = engine.execute(None, conn, ctx, "select current_version() as v", token)?;
++    if batch.num_rows() == 0 {
++        return Ok(None);
++    }
++    Ok(Some(
++        batch
++            .column_values::<StringArray>("v")?
++            .value(0)
++            .to_string(),
++    ))
++}
++pub fn parse_numeric_version(version: &str) -> Option<Vec<i64>> {
++    let release = version.split(['-', ' ', '+']).next().unwrap_or("");
++    let parts = release.split('.').collect::<Vec<_>>();
++    if parts.is_empty() {
++        return None;
++    }
++    parts.into_iter().map(|s| s.parse().ok()).collect()
++}
++fn compare_versions(left: &str, right: &str) -> AdapterResult<i32> {
++    let Some(a) = parse_numeric_version(left) else {
++        return Err(AdapterError::new(
++            AdapterErrorKind::Configuration,
++            format!("Invalid StarRocks version: {left}"),
++        ));
++    };
++    let Some(b) = parse_numeric_version(right) else {
++        return Err(AdapterError::new(
++            AdapterErrorKind::Configuration,
++            format!("Invalid StarRocks version: {right}"),
++        ));
++    };
++    Ok(a.cmp(&b) as i32)
++}
++impl StarRocksCapabilities {
++    pub fn is_before(&self, version: &str) -> AdapterResult<bool> {
++        if self.server_version.is_empty() {
++            return Err(AdapterError::new(
++                AdapterErrorKind::Configuration,
++                "StarRocks server version is unknown",
++            ));
++        }
++        Ok(compare_versions(version, &self.server_version)? > 0)
++    }
++    pub fn is_at_or_after(&self, version: &str) -> AdapterResult<bool> {
++        if self.server_version.is_empty() {
++            return Err(AdapterError::new(
++                AdapterErrorKind::Configuration,
++                "StarRocks server version is unknown",
++            ));
++        }
++        Ok(compare_versions(&self.server_version, version)? >= 0)
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn caps(v: &str) -> StarRocksCapabilities {
++        StarRocksCapabilities {
++            server_version: v.to_string(),
++        }
++    }
++    #[test]
++    fn dotted_and_suffix_versions() {
++        assert!(caps("3.3.22").is_before("3.4.0").unwrap());
++        assert!(!caps("3.4.0").is_before("3.4.0").unwrap());
++        assert!(caps("4.0.10").is_before("4.1.0").unwrap());
++        assert!(!caps("4.1.8-b16342f").is_before("4.1.8").unwrap());
++        assert!(caps("").is_before("99.0.0").is_err());
++    }
++}
+diff --git a/crates/dbt-auth/src/starrocks/mod.rs b/crates/dbt-auth/src/starrocks/mod.rs
+new file mode 100644
+index 0000000..0ace28d
+--- /dev/null
++++ b/crates/dbt-auth/src/starrocks/mod.rs
+@@ -0,0 +1,274 @@
++use crate::{AdapterConfig, Auth, AuthError, AuthWarningPrinter, auth_configure_pipeline};
++use database::Builder as DatabaseBuilder;
++use dbt_adbc::{Backend, database};
++use std::borrow::Cow;
++
++const DEFAULT_HOST: &str = "localhost";
++const DEFAULT_PORT: &str = "9030";
++const DEFAULT_USER: &str = "root";
++
++#[derive(Debug)]
++enum StarRocksAuthIR<'a> {
++    UserPass {
++        user: &'a str,
++        password: Cow<'a, str>,
++        host: &'a str,
++        port: Cow<'a, str>,
++        database: Option<&'a str>,
++        schema: Option<&'a str>,
++        charset: Option<&'a str>,
++        ssl_verify_cert: Option<bool>,
++        connect_timeout: Option<Cow<'a, str>>,
++        read_timeout: Option<Cow<'a, str>>,
++        write_timeout: Option<Cow<'a, str>>,
++    },
++}
++
++impl<'a> StarRocksAuthIR<'a> {
++    fn apply(
++        self,
++        mut builder: DatabaseBuilder,
++        _warning_printer: &dyn AuthWarningPrinter,
++    ) -> Result<DatabaseBuilder, AuthError> {
++        match self {
++            Self::UserPass {
++                user,
++                password,
++                host,
++                port,
++                database,
++                schema,
++                charset,
++                ssl_verify_cert,
++                connect_timeout,
++                read_timeout,
++                write_timeout,
++            } => {
++                let mut uri = format!("mysql://{host}:{port}");
++                let database = database.unwrap_or("default_catalog");
++                uri.push('/');
++                uri.push_str(database);
++                if let Some(schema) = schema {
++                    uri.push('.');
++                    uri.push_str(schema);
++                }
++                let mut params = Vec::new();
++                if let Some(charset) = charset {
++                    params.push(format!("charset={charset}"));
++                }
++                // Match v1 mysql-connector: TLS is on by default but unverified unless requested.
++                if ssl_verify_cert == Some(true) {
++                    params.push("tls=true".to_string());
++                } else {
++                    // preferred attempts TLS and permits plaintext fallback for non-TLS servers.
++                    params.push("tls=preferred".to_string());
++                }
++                for (name, value) in [
++                    ("timeout", connect_timeout),
++                    ("readTimeout", read_timeout),
++                    ("writeTimeout", write_timeout),
++                ] {
++                    if let Some(value) = value {
++                        let value = if value.chars().all(|c| c.is_ascii_digit()) {
++                            format!("{value}s")
++                        } else {
++                            value.to_string()
++                        };
++                        params.push(format!("{name}={value}"));
++                    }
++                }
++                if !params.is_empty() {
++                    uri.push('?');
++                    uri.push_str(&params.join("&"));
++                }
++                builder.with_parse_uri(uri)?;
++                builder.with_username(user);
++                builder.with_password(password.as_ref());
++            }
++        }
++        Ok(builder)
++    }
++}
++
++fn parse_auth<'a>(
++    config: &'a AdapterConfig,
++    _warning_printer: &dyn AuthWarningPrinter,
++) -> Result<StarRocksAuthIR<'a>, AuthError> {
++    if let (Some(database), Some(schema)) = (config.get_str("database"), config.get_str("schema")) {
++        if database != schema {
++            return Err(AuthError::config(
++                "StarRocks database must be omitted or equal schema",
++            ));
++        }
++    }
++    for key in ["ssl_ca", "ssl_cert", "ssl_key"] {
++        if config.get_str(key).is_some_and(|v| !v.is_empty()) {
++            return Err(AuthError::config(format!(
++                "StarRocks {key} is not supported by the MySQL ADBC driver; use SSL_CERT_FILE or system trust"
++            )));
++        }
++    }
++    if config
++        .get_str("auth_plugin")
++        .is_some_and(|v| !v.is_empty() && v != "mysql_native_password")
++    {
++        return Err(AuthError::config(
++            "StarRocks auth_plugin is not supported by the MySQL ADBC password path",
++        ));
++    }
++    if config
++        .get_str("openid_token_file")
++        .is_some_and(|v| !v.is_empty())
++    {
++        return Err(AuthError::config(
++            "StarRocks openid_token_file is not supported by the MySQL ADBC password path",
++        ));
++    }
++    if config
++        .get_string("ssl_verify_identity")
++        .is_some_and(|v| v == "false")
++    {
++        return Err(AuthError::config(
++            "StarRocks ssl_verify_identity=false is not supported by the MySQL ADBC driver",
++        ));
++    }
++    Ok(StarRocksAuthIR::UserPass {
++        user: config.get_str("user").unwrap_or(DEFAULT_USER),
++        password: config.get_string("password").unwrap_or(Cow::Borrowed("")),
++        host: config.get_str("host").unwrap_or(DEFAULT_HOST),
++        port: config
++            .get_string("port")
++            .unwrap_or(Cow::Borrowed(DEFAULT_PORT)),
++        database: config.get_str("catalog"),
++        schema: config.get_str("schema"),
++        charset: config.get_str("charset"),
++        ssl_verify_cert: config
++            .get_string("ssl_verify_cert")
++            .and_then(|v| v.parse().ok()),
++        connect_timeout: config.get_string("connect_timeout"),
++        read_timeout: config.get_string("read_timeout"),
++        write_timeout: config.get_string("write_timeout"),
++    })
++}
++
++fn apply_connection_args(
++    _config: &AdapterConfig,
++    builder: DatabaseBuilder,
++    _warning_printer: &dyn AuthWarningPrinter,
++) -> Result<DatabaseBuilder, AuthError> {
++    Ok(builder)
++}
++
++pub struct StarRocksAuth {
++    pub warning_printer: Box<dyn AuthWarningPrinter>,
++}
++
++impl StarRocksAuth {
++    pub fn new(warning_printer: Box<dyn AuthWarningPrinter>) -> Self {
++        Self { warning_printer }
++    }
++}
++
++impl Auth for StarRocksAuth {
++    fn backend(&self) -> Backend {
++        Backend::StarRocks
++    }
++
++    fn configure(&self, config: &AdapterConfig) -> Result<database::Builder, AuthError> {
++        auth_configure_pipeline!(self, &config, parse_auth, apply_connection_args)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::test_options::{option_str_value, uri_value};
++    use adbc_core::options::OptionDatabase;
++    use dbt_test_primitives::assert_contains;
++    use dbt_yaml::Mapping;
++
++    #[test]
++    fn defaults_use_mysql_protocol_and_starrocks_port() {
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(Mapping::new()))
++            .expect("configure");
++        assert_contains!(
++            &uri_value(&builder),
++            "mysql://localhost:9030/default_catalog"
++        );
++        assert_contains!(&uri_value(&builder), "tls=preferred");
++        let username = builder.clone().into_iter().find_map(|(k, v)| {
++            matches!(k, OptionDatabase::Username).then(|| option_str_value(&v).to_string())
++        });
++        assert_eq!(username.as_deref(), Some("root"));
++    }
++
++    #[test]
++    fn custom_connection_options_are_forwarded() {
++        let config = Mapping::from_iter([
++            ("host".into(), "sr.example.test".into()),
++            ("port".into(), "9031".into()),
++            ("user".into(), "analytics".into()),
++            ("password".into(), "secret".into()),
++            ("database".into(), "analytics".into()),
++            ("catalog".into(), "iceberg_catalog".into()),
++            ("schema".into(), "analytics".into()),
++            ("charset".into(), "utf8mb4".into()),
++            ("connect_timeout".into(), "10".into()),
++            ("read_timeout".into(), "11".into()),
++            ("write_timeout".into(), "12".into()),
++        ]);
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(config))
++            .expect("configure");
++        let uri = uri_value(&builder);
++        assert_contains!(
++            &uri,
++            "mysql://sr.example.test:9031/iceberg_catalog.analytics"
++        );
++        assert_contains!(&uri, "charset=utf8mb4");
++        let username = builder.clone().into_iter().find_map(|(k, v)| {
++            matches!(k, OptionDatabase::Username).then(|| option_str_value(&v).to_string())
++        });
++        assert_eq!(username.as_deref(), Some("analytics"));
++        assert_contains!(&uri, "timeout=10s");
++        assert_contains!(&uri, "readTimeout=11s");
++        assert_contains!(&uri, "writeTimeout=12s");
++    }
++    #[test]
++    fn verified_tls_uses_true_instead_of_preferred() {
++        let config = Mapping::from_iter([("ssl_verify_cert".into(), true.into())]);
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(config))
++            .expect("configure");
++        assert_contains!(&uri_value(&builder), "tls=true");
++    }
++    #[test]
++    fn database_alias_must_equal_schema() {
++        let config = Mapping::from_iter([
++            ("database".into(), "other".into()),
++            ("schema".into(), "analytics".into()),
++        ]);
++        assert!(
++            StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++                .configure(&AdapterConfig::new(config))
++                .is_err()
++        );
++    }
++    #[test]
++    fn timeout_durations_preserve_existing_units() {
++        let config = Mapping::from_iter([
++            ("connect_timeout".into(), "1s".into()),
++            ("read_timeout".into(), "500ms".into()),
++            ("write_timeout".into(), "1m".into()),
++        ]);
++        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
++            .configure(&AdapterConfig::new(config))
++            .expect("configure");
++        let uri = uri_value(&builder);
++        assert_contains!(&uri, "timeout=1s");
++        assert_contains!(&uri, "readTimeout=500ms");
++        assert_contains!(&uri, "writeTimeout=1m");
++        assert!(!uri.contains("1ss"));
++    }
++}
