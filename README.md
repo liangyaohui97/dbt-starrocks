@@ -28,6 +28,7 @@ bash dbt2/scripts/run_feature_matrix.sh ../dbt-core-v2/target/release/dbt
 
 ## Documentation and evidence
 
+- [dbt2/MIGRATION.md](dbt2/MIGRATION.md) for upgrading existing dbt Core 1.x StarRocks projects to dbt Core 2.0.
 - [dbt2/README.md](dbt2/README.md) for architecture, profile options, and build steps.
 - [dbt2/patches/implementation-report.md](dbt2/patches/implementation-report.md) for patch SHA-256s, Rust/Python test coverage, and implementation details.
 - [dbt2/acceptance/RESULTS.md](dbt2/acceptance/RESULTS.md) for live StarRocks 4.1.8 acceptance and feature matrix results.
