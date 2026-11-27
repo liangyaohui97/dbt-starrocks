@@ -765,8 +765,43 @@ index b6c0a54..f13dae7 100644
 +        assert_eq!(text.as_static().string_type(Some(10)), "varchar(10)");
 +    }
  }
+diff --git a/crates/dbt-adapter/src/engine/adbc.rs b/crates/dbt-adapter/src/engine/adbc.rs
+index ce61a58..1aa07a8 100644
+--- a/crates/dbt-adapter/src/engine/adbc.rs
++++ b/crates/dbt-adapter/src/engine/adbc.rs
+@@ -646,6 +646,18 @@ impl AdapterEngine for AdbcEngine {
+         if matches!(self.mode, EngineMode::Mock) {
+             return Ok(RecordBatch::new_empty(Arc::new(Schema::empty())));
+         }
++        if self.adapter_type == AdapterType::StarRocks && !fetch {
++            let async_cfg =
++                crate::metadata::starrocks::async_task::AsyncTaskConfig::from_adapter_config(
++                    &self.config,
++                )?;
++            if async_cfg.enabled && crate::metadata::starrocks::async_task::is_submittable_etl(sql)
++            {
++                return crate::metadata::starrocks::async_task::execute_starrocks_async_task(
++                    self, state, ctx, conn, sql, &options, &async_cfg, token,
++                );
++            }
++        }
+         adbc_execute_with_options(self, state, ctx, conn, sql, options, fetch, token)
+     }
+ 
+diff --git a/crates/dbt-adapter/src/engine/mod.rs b/crates/dbt-adapter/src/engine/mod.rs
+index 4aa80db..6e01a25 100644
+--- a/crates/dbt-adapter/src/engine/mod.rs
++++ b/crates/dbt-adapter/src/engine/mod.rs
+@@ -16,6 +16,7 @@ mod adapter_engine;
+ mod databricks_query_tags;
+ pub use adapter_engine::AdapterEngine;
+ pub use adapter_engine::Options;
++pub(crate) use adapter_engine::adbc_execute_with_options;
+ pub(crate) use databricks_query_tags::databricks_statement_options;
+ 
+ mod concat_batches;
 diff --git a/crates/dbt-adapter/src/metadata/get_relation.rs b/crates/dbt-adapter/src/metadata/get_relation.rs
-index 806fc1d..5937da1 100644
+index 806fc1d..ea88d24 100644
 --- a/crates/dbt-adapter/src/metadata/get_relation.rs
 +++ b/crates/dbt-adapter/src/metadata/get_relation.rs
 @@ -78,6 +78,9 @@ pub fn get_relation(
@@ -779,7 +814,7 @@ index 806fc1d..5937da1 100644
          AdapterType::Exasol => exasol_get_relation(
              adapter, state, ctx, conn, database, schema, identifier, token,
          ),
-@@ -90,6 +93,80 @@ pub fn get_relation(
+@@ -90,6 +93,85 @@ pub fn get_relation(
      }
  }
  
@@ -805,14 +840,19 @@ index 806fc1d..5937da1 100644
 +    };
 +    let catalog = catalog.replace('`', "``");
 +    let predicate = format!("table_schema = {schema_lit} and table_name = {identifier_lit}");
-+    let mut sql =
-+        format!("select table_type from `{catalog}`.information_schema.tables where {predicate}");
-+    if internal {
-+        sql.push_str(&format!(
-+            " union all select 'MATERIALIZED VIEW' from default_catalog.information_schema.materialized_views where {predicate}"
-+        ));
-+    }
-+    sql.push_str(" limit 1");
++    let sql = if internal {
++        format!(
++            "select table_type from (\
++             select 'MATERIALIZED VIEW' as table_type, 0 as prio from default_catalog.information_schema.materialized_views where {predicate} \
++             union all \
++             select table_type, 1 as prio from `{catalog}`.information_schema.tables where {predicate}\
++             ) t order by prio limit 1"
++        )
++    } else {
++        format!(
++            "select table_type from `{catalog}`.information_schema.tables where {predicate} limit 1"
++        )
++    };
 +    let batch = adapter
 +        .engine()
 +        .execute(Some(state), conn, ctx, &sql, token.clone())?;
@@ -875,502 +915,1241 @@ index e26149e..f35bfe6 100644
  pub(crate) mod view_definition;
  
  // Re-export `metadata_adapter` symbols
-diff --git a/crates/dbt-adapter/src/metadata/starrocks.rs b/crates/dbt-adapter/src/metadata/starrocks.rs
+diff --git a/crates/dbt-adapter/src/metadata/starrocks/async_task.rs b/crates/dbt-adapter/src/metadata/starrocks/async_task.rs
 new file mode 100644
-index 0000000..c8b24d3
+index 0000000..83b9a2f
 --- /dev/null
-+++ b/crates/dbt-adapter/src/metadata/starrocks.rs
-@@ -0,0 +1,362 @@
-+pub mod capabilities;
++++ b/crates/dbt-adapter/src/metadata/starrocks/async_task.rs
+@@ -0,0 +1,965 @@
++use std::sync::Arc;
++use std::time::{Duration, Instant};
 +
-+// StarRocks metadata adapter.
-+//
-+// Provides the schema-creation preflight (`create_schemas_if_not_exists` ->
-+// `starrocks__create_schema`), per-relation schema fetch for unit tests and
-+// contracts (`list_relations_schemas_inner`, via a zero-row probe — the
-+// MySQL ADBC driver is expected to return a result schema for empty probes; this remains unverified), and
-+// catalog parsing for `compile --write-catalog`
-+// (`build_schemas_from_stats_sql` / `build_columns_from_get_columns` over the
-+// RecordBatch produced by `starrocks__get_catalog`). Relation-cache hydration is
-+// intentionally empty, so dbt falls back to the per-relation
-+// `list_relations_without_caching` / `get_relation` macros. Freshness without
-+// an explicit field or query uses the table's information_schema update time.
-+
-+use crate::AdapterEngine;
-+use crate::adapter::adapter_impl::AdapterImpl;
-+use crate::connection::AdapterConnectionFactory;
-+use crate::errors::{AdapterError, AdapterErrorKind, AsyncAdapterResult, Cancellable};
-+use crate::{AdapterResult, metadata::*, record_batch::RecordBatchExt};
++use arrow_array::{Array, RecordBatch, StringArray};
 +use arrow_schema::Schema;
 +use dbt_adbc::{Connection, QueryCtx};
++use dbt_auth::AdapterConfig;
 +use dbt_common::cancellation::CancellationToken;
-+
-+use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
-+
-+use dbt_adapter_core::ExecutionPhase;
-+use dbt_schemas::schemas::{
-+    legacy_catalog::{CatalogNodeStats, CatalogTable, ColumnMetadata, TableMetadata},
-+    relations::base::{BaseRelation, RelationPattern},
-+};
-+use indexmap::IndexMap;
 +use minijinja::State;
 +
-+use std::collections::btree_map::Entry;
-+use std::collections::{BTreeMap, HashMap};
-+use std::future;
-+use std::sync::Arc;
++use crate::AdapterEngine;
++use crate::AdapterResult;
++use crate::engine::{Options, adbc_execute_with_options};
++use crate::errors::{AdapterError, AdapterErrorKind};
++use crate::record_batch::RecordBatchExt;
 +
-+fn freshness_sql(catalog: &str, schema: &str, table: &str) -> String {
-+    use std::fmt::Write as _;
++pub const DEFAULT_ASYNC_QUERY_TIMEOUT_SECS: u64 = 300;
++pub const DEFAULT_POLL_INTERVAL_SECS: u64 = 1;
++pub const DEFAULT_POLL_MAX_DELAY_SECS: u64 = 600;
++pub const DEFAULT_POLL_FACTOR: f64 = 2.0;
++pub const DEFAULT_MISSING_RUN_MAX_RETRIES: u32 = 10;
++pub const DEFAULT_MISSING_RUN_RETRY_DELAY_MS: u64 = 500;
++const CANCEL_SLEEP_SLICE_MS: u64 = 50;
 +
-+    // Hex literals keep the predicates independent of NO_BACKSLASH_ESCAPES.
-+    let text_literal = |value: &str| {
-+        let mut literal = String::from("cast(x'");
-+        for byte in value.bytes() {
-+            write!(literal, "{byte:02x}").expect("writing to a String cannot fail");
++#[derive(Debug, Clone, PartialEq)]
++pub struct AsyncTaskConfig {
++    pub enabled: bool,
++    pub timeout_secs: u64,
++    pub poll_interval_secs: u64,
++    pub poll_max_delay_secs: u64,
++    pub poll_factor: f64,
++    pub missing_run_max_retries: u32,
++    pub missing_run_retry_delay_ms: u64,
++}
++
++impl Default for AsyncTaskConfig {
++    fn default() -> Self {
++        Self {
++            enabled: false,
++            timeout_secs: DEFAULT_ASYNC_QUERY_TIMEOUT_SECS,
++            poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
++            poll_max_delay_secs: DEFAULT_POLL_MAX_DELAY_SECS,
++            poll_factor: DEFAULT_POLL_FACTOR,
++            missing_run_max_retries: DEFAULT_MISSING_RUN_MAX_RETRIES,
++            missing_run_retry_delay_ms: DEFAULT_MISSING_RUN_RETRY_DELAY_MS,
 +        }
-+        literal.push_str("' as varchar)");
-+        literal
-+    };
-+    let catalog = catalog.replace('`', "``");
-+    let schema = text_literal(schema);
-+    let table = text_literal(table);
++    }
++}
++
++impl AsyncTaskConfig {
++    pub fn from_adapter_config(config: &AdapterConfig) -> AdapterResult<Self> {
++        let enabled = match config.get_string("is_async") {
++            None => false,
++            Some(v) => v.parse::<bool>().map_err(|_| {
++                AdapterError::new(
++                    AdapterErrorKind::Configuration,
++                    format!("Invalid StarRocks is_async value: {v}"),
++                )
++            })?,
++        };
++        let timeout_secs = parse_positive_u64(
++            config,
++            "async_query_timeout",
++            DEFAULT_ASYNC_QUERY_TIMEOUT_SECS,
++        )?;
++        let poll_interval_secs =
++            parse_positive_u64(config, "poll_interval", DEFAULT_POLL_INTERVAL_SECS)?;
++        let poll_max_delay_secs =
++            parse_positive_u64(config, "poll_max_delay", DEFAULT_POLL_MAX_DELAY_SECS)?;
++        let poll_factor = match config.get_string("poll_factor") {
++            None => DEFAULT_POLL_FACTOR,
++            Some(v) => {
++                let parsed = v.parse::<f64>().map_err(|_| {
++                    AdapterError::new(
++                        AdapterErrorKind::Configuration,
++                        format!("Invalid StarRocks poll_factor value: {v}"),
++                    )
++                })?;
++                if !parsed.is_finite() || parsed < 1.0 {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::Configuration,
++                        format!("StarRocks poll_factor must be >= 1.0, got: {v}"),
++                    ));
++                }
++                parsed
++            }
++        };
++        if poll_max_delay_secs < poll_interval_secs {
++            return Err(AdapterError::new(
++                AdapterErrorKind::Configuration,
++                format!(
++                    "StarRocks poll_max_delay ({poll_max_delay_secs}) must be >= poll_interval ({poll_interval_secs})"
++                ),
++            ));
++        }
++        Ok(Self {
++            enabled,
++            timeout_secs,
++            poll_interval_secs,
++            poll_max_delay_secs,
++            poll_factor,
++            missing_run_max_retries: DEFAULT_MISSING_RUN_MAX_RETRIES,
++            missing_run_retry_delay_ms: DEFAULT_MISSING_RUN_RETRY_DELAY_MS,
++        })
++    }
++}
++
++fn parse_positive_u64(config: &AdapterConfig, key: &str, default: u64) -> AdapterResult<u64> {
++    match config.get_string(key) {
++        None => Ok(default),
++        Some(v) => {
++            let parsed = v.parse::<u64>().map_err(|_| {
++                AdapterError::new(
++                    AdapterErrorKind::Configuration,
++                    format!("Invalid StarRocks {key} value: {v}"),
++                )
++            })?;
++            if parsed == 0 {
++                return Err(AdapterError::new(
++                    AdapterErrorKind::Configuration,
++                    format!("StarRocks {key} must be greater than 0"),
++                ));
++            }
++            Ok(parsed)
++        }
++    }
++}
++
++/// Strip leading whitespace, `-- ...` line comments, and `/* ... */` block comments.
++fn strip_leading_comments(mut sql: &str) -> &str {
++    loop {
++        sql = sql.trim_start();
++        if let Some(rest) = sql.strip_prefix("--") {
++            match rest.find('\n') {
++                Some(idx) => sql = &rest[idx + 1..],
++                None => return "",
++            }
++        } else if let Some(rest) = sql.strip_prefix("/*") {
++            match rest.find("*/") {
++                Some(idx) => sql = &rest[idx + 2..],
++                None => return "",
++            }
++        } else {
++            return sql;
++        }
++    }
++}
++
++/// Return true when `sql` matches a StarRocks ETL statement supported by `SUBMIT TASK`.
++///
++/// Supported patterns:
++/// - `CREATE TABLE ... SELECT` (including `CREATE TEMPORARY TABLE` / `IF NOT EXISTS`)
++/// - `INSERT [/*+ hints */] INTO ...`
++/// - `INSERT [/*+ hints */] OVERWRITE ...`
++/// - `CACHE SELECT ...`
++pub fn is_submittable_etl(sql: &str) -> bool {
++    let stripped = strip_leading_comments(sql);
++    let normalized = stripped
++        .split_whitespace()
++        .collect::<Vec<_>>()
++        .join(" ")
++        .to_ascii_lowercase();
++    if normalized.is_empty() {
++        return false;
++    }
++    if normalized.starts_with("cache select ") {
++        return true;
++    }
++    if normalized.starts_with("create table ") || normalized.starts_with("create temporary table ")
++    {
++        return normalized.contains(" select ") || normalized.contains("(select ");
++    }
++    if let Some(after_insert) = normalized.strip_prefix("insert ") {
++        let after_hints = strip_leading_comments(after_insert).trim_start();
++        return after_hints.starts_with("into ") || after_hints.starts_with("overwrite ");
++    }
++    false
++}
++
++pub fn new_task_id() -> String {
++    format!("dbt_{}", uuid::Uuid::new_v4().simple())
++}
++
++pub fn build_submit_task_sql(task_id: &str, timeout_secs: u64, sql: &str) -> String {
++    let task_id = task_id.replace('`', "``");
++    format!("submit /*+set_var(query_timeout={timeout_secs})*/ task `{task_id}` as {sql}")
++}
++
++pub fn build_poll_task_sql(task_id: &str) -> String {
++    let escaped = task_id.replace('\'', "''");
 +    format!(
-+        "select table_type, cast(unix_timestamp(update_time) as bigint) as updated_at \
-+         from `{catalog}`.information_schema.tables \
-+         where table_schema = {schema} and table_name = {table}"
++        "select state, error_message, progress from information_schema.task_runs \
++         where task_name = '{escaped}' order by create_time desc limit 1"
 +    )
 +}
 +
-+pub struct StarRocksMetadataAdapter {
-+    adapter: AdapterImpl,
++pub fn build_drop_task_sql(task_id: &str) -> String {
++    let task_id = task_id.replace('`', "``");
++    format!("DROP TASK `{task_id}`")
 +}
 +
-+impl StarRocksMetadataAdapter {
-+    pub fn new(engine: Arc<dyn AdapterEngine>) -> Self {
-+        let adapter = AdapterImpl::new(engine, None);
-+        Self { adapter }
-+    }
++pub fn compute_poll_delay(attempt: u32, cfg: &AsyncTaskConfig) -> Duration {
++    let raw = (cfg.poll_interval_secs as f64) * cfg.poll_factor.powi(attempt as i32);
++    let capped = raw.min(cfg.poll_max_delay_secs as f64);
++    Duration::from_secs_f64(capped)
 +}
 +
-+impl MetadataAdapter for StarRocksMetadataAdapter {
-+    fn adapter_type(&self) -> AdapterType {
-+        self.adapter.adapter_type()
-+    }
-+
-+    fn build_schemas_from_stats_sql(
-+        &self,
-+        stats_sql_result: Arc<RecordBatch>,
-+    ) -> AdapterResult<BTreeMap<String, CatalogTable>> {
-+        if stats_sql_result.num_rows() == 0 {
-+            return Ok(BTreeMap::new());
-+        }
-+
-+        let table_catalogs = stats_sql_result.column_values::<StringArray>("table_database")?;
-+        let table_schemas = stats_sql_result.column_values::<StringArray>("table_schema")?;
-+        let table_names = stats_sql_result.column_values::<StringArray>("table_name")?;
-+        let data_types = stats_sql_result.column_values::<StringArray>("table_type")?;
-+        let comments = stats_sql_result.column_values::<StringArray>("table_comment")?;
-+        let table_owners = stats_sql_result.column_values::<StringArray>("table_owner")?;
-+
-+        let mut result = BTreeMap::<String, CatalogTable>::new();
-+
-+        for i in 0..table_catalogs.len() {
-+            let catalog = table_catalogs.value(i);
-+            let schema = table_schemas.value(i);
-+            let table = table_names.value(i);
-+            let data_type = data_types.value(i);
-+            let comment = comments.value(i);
-+            let owner = table_owners.value(i);
-+
-+            let fully_qualified_name = if catalog.is_empty() {
-+                format!("{schema}.{table}").to_lowercase()
-+            } else {
-+                format!("{catalog}.{schema}.{table}").to_lowercase()
-+            };
-+
-+            let entry = result.entry(fully_qualified_name.clone());
-+
-+            if matches!(entry, Entry::Vacant(_)) {
-+                let node_metadata = TableMetadata {
-+                    materialization_type: data_type.to_string(),
-+                    schema: schema.to_string(),
-+                    name: table.to_string(),
-+                    database: Some(catalog.to_string()),
-+                    comment: match comment {
-+                        "" => None,
-+                        _ => Some(comment.to_string()),
-+                    },
-+                    owner: Some(owner.to_string()),
-+                };
-+
-+                let no_stats = CatalogNodeStats {
-+                    id: "has_stats".to_string(),
-+                    label: "Has Stats?".to_string(),
-+                    value: serde_json::Value::Bool(false),
-+                    description: Some(
-+                        "Indicates whether there are statistics for this table".to_string(),
-+                    ),
-+                    include: false,
-+                };
-+
-+                let node = CatalogTable {
-+                    metadata: node_metadata,
-+                    columns: IndexMap::new(),
-+                    stats: BTreeMap::from([("has_stats".to_string(), no_stats)]),
-+                    unique_id: None,
-+                };
-+                result.insert(fully_qualified_name.clone(), node);
-+            }
-+        }
-+        Ok(result)
-+    }
-+
-+    fn build_columns_from_get_columns(
-+        &self,
-+        stats_sql_result: Arc<RecordBatch>,
-+    ) -> AdapterResult<BTreeMap<String, BTreeMap<String, ColumnMetadata>>> {
-+        if stats_sql_result.num_rows() == 0 {
-+            return Ok(BTreeMap::new());
-+        }
-+
-+        let table_catalogs = stats_sql_result.column_values::<StringArray>("table_database")?;
-+        let table_schemas = stats_sql_result.column_values::<StringArray>("table_schema")?;
-+        let table_names = stats_sql_result.column_values::<StringArray>("table_name")?;
-+
-+        let column_names = stats_sql_result.column_values::<StringArray>("column_name")?;
-+        let column_indices = stats_sql_result.column_values::<Int64Array>("column_index")?;
-+        let column_types = stats_sql_result.column_values::<StringArray>("column_type")?;
-+        let column_comments = stats_sql_result.column_values::<StringArray>("column_comment")?;
-+
-+        let mut columns_by_relation = BTreeMap::new();
-+
-+        for i in 0..table_catalogs.len() {
-+            let catalog = table_catalogs.value(i);
-+            let schema = table_schemas.value(i);
-+            let table = table_names.value(i);
-+
-+            let fully_qualified_name = if catalog.is_empty() {
-+                format!("{schema}.{table}").to_lowercase()
-+            } else {
-+                format!("{catalog}.{schema}.{table}").to_lowercase()
-+            };
-+
-+            let column_name = column_names.value(i);
-+            let column_index = column_indices.value(i);
-+            let column_type = column_types.value(i);
-+            let column_comment = column_comments.value(i);
-+
-+            let column = ColumnMetadata {
-+                name: column_name.to_string(),
-+                index: i128::from(column_index),
-+                data_type: column_type.to_string(),
-+                comment: match column_comment {
-+                    "" => None,
-+                    _ => Some(column_comment.to_string()),
-+                },
-+            };
-+
-+            columns_by_relation
-+                .entry(fully_qualified_name.clone())
-+                .or_insert(BTreeMap::new())
-+                .insert(column_name.to_string(), column);
-+        }
-+        Ok(columns_by_relation)
-+    }
-+
-+    fn list_relations_schemas_inner(
-+        &self,
-+        unique_id: Option<String>,
-+        phase: Option<ExecutionPhase>,
-+        relations: &[Arc<dyn BaseRelation>],
-+        item_span_operation_id: Option<&str>,
-+        token: CancellationToken,
-+    ) -> AsyncAdapterResult<'_, HashMap<String, AdapterResult<Arc<Schema>>>> {
-+        type Acc = HashMap<String, AdapterResult<Arc<Schema>>>;
-+
-+        // StarRocks uses two-part internal names and three-part external-catalog names. The
-+        // Arrow schema comes straight from a zero-row probe. The MySQL ADBC
-+        // driver must return the result-set schema for empty results; this remains
-+        // unverified against StarRocks. The probe
-+        // must render the name exactly as materializations do (quote policy
-+        // included): under the default policy objects are created quoted, so an
-+        // unquoted probe would uppercase-resolve to a different name. The
-+        // HashMap key must match `relation.semantic_fqn()`, so both forms are
-+        // carried as a tuple.
-+        let keys: Vec<(String, String)> = relations
-+            .iter()
-+            .map(|relation| (relation.semantic_fqn(), relation.render_self_as_str()))
-+            .collect();
-+
-+        let factory = Box::new(AdapterConnectionFactory::new(self.adapter.engine().clone()));
-+
-+        let adapter = self.adapter.clone();
-+        let token_clone = token.clone();
-+        let map_f = move |conn: &'_ mut dyn Connection,
-+                          key: &(String, String)|
-+              -> AdapterResult<Arc<Schema>> {
-+            let (_semantic_fqn, sql_name) = key;
-+            let sql = format!("select * from {sql_name} where false limit 0");
-+            let mut ctx = QueryCtx::default().with_desc("Get table schema");
-+            if let Some(node_id) = unique_id.clone() {
-+                ctx = ctx.with_node_id(&node_id);
-+            }
-+            if let Some(phase) = phase {
-+                ctx = ctx.with_phase(phase.as_str());
-+            }
-+            let (_, table) = adapter.query(&ctx, conn, &sql, None, token_clone.clone())?;
-+            Ok(table.original_record_batch().schema())
-+        };
-+
-+        let reduce_f = |acc: &mut Acc,
-+                        key: (String, String),
-+                        schema: AdapterResult<Arc<Schema>>|
-+         -> Result<(), Cancellable<AdapterError>> {
-+            let (semantic_fqn, _sql_name) = key;
-+            acc.insert(semantic_fqn, schema);
-+            Ok(())
-+        };
-+
-+        run_schema_cache_map_reduce(
-+            factory,
-+            keys,
-+            item_span_operation_id,
-+            map_f,
-+            reduce_f,
-+            None,
-+            token,
-+        )
-+    }
-+
-+    fn list_relations_schemas_by_patterns_inner(
-+        &self,
-+        _patterns: &[RelationPattern],
-+        _token: CancellationToken,
-+    ) -> AsyncAdapterResult<'_, Vec<(String, AdapterResult<RelationSchemaPair>)>> {
-+        let err = AdapterError::new(
-+            AdapterErrorKind::NotSupported,
-+            "list_relations_schemas_by_patterns is not yet implemented for the StarRocks metadata adapter",
-+        );
-+        Box::pin(future::ready(Err(Cancellable::Error(err))))
-+    }
-+
-+    fn freshness_inner(
-+        &self,
-+        relations: &[Arc<dyn BaseRelation>],
-+        token: CancellationToken,
-+    ) -> AsyncAdapterResult<'_, BTreeMap<String, MetadataFreshness>> {
-+        let factory = Box::new(AdapterConnectionFactory::new(self.adapter.engine().clone()));
-+        let adapter = self.adapter.clone();
-+        let query_token = token.clone();
-+        let map = move |conn: &mut dyn Connection, relation: &Arc<dyn BaseRelation>| {
-+            let catalog = relation.database_as_resolved_str()?;
-+            let catalog = if catalog.is_empty() {
-+                "default_catalog"
-+            } else {
-+                &catalog
-+            };
-+            let sql = freshness_sql(
-+                catalog,
-+                &relation.schema_as_resolved_str()?,
-+                &relation.identifier_as_resolved_str()?,
-+            );
-+            let ctx = QueryCtx::default().with_desc("Get table freshness");
-+            let (_, table) = adapter.query(&ctx, conn, &sql, None, query_token.clone())?;
-+            let batch = table.original_record_batch();
-+            if batch.num_rows() == 0 {
-+                return Ok(None);
-+            }
-+            if batch.column_values::<StringArray>("table_type")?.value(0) == "VIEW" {
-+                // The freshness task supplies the observation time for logical views.
-+                return MetadataFreshness::from_secs(0, true).map(Some);
-+            }
-+            let updated_at = batch.column_values::<Int64Array>("updated_at")?;
-+            if updated_at.is_null(0) {
-+                return Ok(None);
-+            }
-+            MetadataFreshness::from_secs(updated_at.value(0), false).map(Some)
-+        };
-+        let reduce = |acc: &mut BTreeMap<String, MetadataFreshness>,
-+                      relation: Arc<dyn BaseRelation>,
-+                      result: AdapterResult<Option<MetadataFreshness>>| {
-+            if let Some(freshness) = result? {
-+                acc.insert(relation.semantic_fqn(), freshness);
-+            }
-+            Ok(())
-+        };
-+        MapReduce::new(factory, Box::new(map), Box::new(reduce), None)
-+            .run(Arc::new(relations.to_vec()), token)
-+    }
-+
-+    fn create_schemas_if_not_exists(
-+        &self,
-+        state: &State<'_, '_>,
-+        catalog_schemas: Vec<(String, String, String)>,
-+    ) -> AdapterResult<Vec<(String, String, String, AdapterResult<()>)>> {
-+        create_schemas_if_not_exists(&self.adapter, self, state, catalog_schemas)
-+    }
-+
-+    fn supports_relation_progress(&self) -> bool {
-+        false
-+    }
-+
-+    fn list_relations_in_parallel_inner(
-+        &self,
-+        _db_schemas: &[CatalogAndSchema],
-+        _token: CancellationToken,
-+        _report_progress: bool,
-+    ) -> AsyncAdapterResult<'_, BTreeMap<CatalogAndSchema, AdapterResult<RelationVec>>> {
-+        // Cache hydration not implemented: dbt falls back to per-relation
-+        // `list_relations_without_caching` / `get_relation` macros.
-+        let future = async move { Ok(BTreeMap::new()) };
-+        Box::pin(future)
-+    }
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct TaskRunRow {
++    pub state: String,
++    pub error_message: Option<String>,
++    pub progress: Option<String>,
 +}
 +
-+#[cfg(test)]
-+mod tests {
-+    use super::freshness_sql;
-+
-+    #[test]
-+    fn starrocks_freshness_qualifies_catalog_and_encodes_names() {
-+        assert_eq!(
-+            freshness_sql("ice`berg", "ns.child", "o'rders"),
-+            "select table_type, cast(unix_timestamp(update_time) as bigint) as updated_at \
-+             from `ice``berg`.information_schema.tables \
-+             where table_schema = cast(x'6e732e6368696c64' as varchar) \
-+             and table_name = cast(x'6f277264657273' as varchar)"
-+        );
-+    }
-+}
-diff --git a/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
-new file mode 100644
-index 0000000..d08410e
---- /dev/null
-+++ b/crates/dbt-adapter/src/metadata/starrocks/capabilities.rs
-@@ -0,0 +1,124 @@
-+use crate::adapter::adapter_impl::AdapterImpl;
-+use crate::errors::{AdapterError, AdapterErrorKind};
-+use crate::query_ctx::{node_id_from_state, query_ctx_from_state};
-+use crate::record_batch::RecordBatchExt;
-+use crate::{AdapterEngine, AdapterResult};
-+use arrow::array::StringArray;
-+use dbt_adbc::QueryCtx;
-+use dbt_common::cancellation::CancellationToken;
-+use minijinja::State;
-+use std::collections::HashMap;
-+use std::sync::{Arc, LazyLock, RwLock};
-+
-+#[derive(Debug, Clone)]
-+pub struct StarRocksCapabilities {
-+    pub server_version: String,
-+}
-+static CAPABILITIES: LazyLock<RwLock<HashMap<usize, Arc<StarRocksCapabilities>>>> =
-+    LazyLock::new(|| RwLock::new(HashMap::new()));
-+
-+pub fn server_capabilities(
-+    adapter: &AdapterImpl,
-+    state: &State,
-+    token: CancellationToken,
-+) -> AdapterResult<Arc<StarRocksCapabilities>> {
-+    let engine = adapter.engine();
-+    let engine_key = Arc::as_ptr(&engine) as *const () as usize;
-+    if let Some(cached) = CAPABILITIES.read().unwrap().get(&engine_key).cloned() {
-+        return Ok(cached);
-+    }
-+    let ctx = query_ctx_from_state(state)?.with_desc("StarRocks capability probe");
-+    let mut conn = adapter.borrow_tlocal_connection(Some(state), node_id_from_state(state))?;
-+    let version = probe_version(engine.as_ref(), conn.as_mut(), &ctx, token)?.ok_or_else(|| {
-+        AdapterError::new(
-+            AdapterErrorKind::UnexpectedResult,
-+            "StarRocks current_version() returned no rows",
-+        )
-+    })?;
-+    let value = Arc::new(StarRocksCapabilities {
-+        server_version: version,
-+    });
-+    CAPABILITIES
-+        .write()
-+        .unwrap()
-+        .insert(engine_key, value.clone());
-+    Ok(value)
-+}
-+
-+fn probe_version(
-+    engine: &dyn AdapterEngine,
-+    conn: &mut dyn dbt_adbc::Connection,
-+    ctx: &QueryCtx,
-+    token: CancellationToken,
-+) -> AdapterResult<Option<String>> {
-+    let batch = engine.execute(None, conn, ctx, "select current_version() as v", token)?;
++pub fn parse_task_run_batch(batch: &RecordBatch) -> AdapterResult<Option<TaskRunRow>> {
 +    if batch.num_rows() == 0 {
 +        return Ok(None);
 +    }
-+    Ok(Some(
-+        batch
-+            .column_values::<StringArray>("v")?
-+            .value(0)
-+            .to_string(),
-+    ))
++    let states = batch.column_values::<StringArray>("state")?;
++    let state = if states.is_null(0) {
++        "UNKNOWN".to_string()
++    } else {
++        states.value(0).to_string()
++    };
++    let error_message = batch
++        .column_values::<StringArray>("error_message")
++        .ok()
++        .and_then(|arr| {
++            (!arr.is_null(0) && !arr.value(0).is_empty()).then(|| arr.value(0).to_string())
++        });
++    let progress = batch
++        .column_values::<StringArray>("progress")
++        .ok()
++        .and_then(|arr| (!arr.is_null(0)).then(|| arr.value(0).to_string()));
++    Ok(Some(TaskRunRow {
++        state,
++        error_message,
++        progress,
++    }))
 +}
-+pub fn parse_numeric_version(version: &str) -> Option<Vec<i64>> {
-+    let release = version.split(['-', ' ', '+']).next().unwrap_or("");
-+    let parts = release.split('.').collect::<Vec<_>>();
-+    if parts.is_empty() {
-+        return None;
++
++pub trait TaskSqlRunner {
++    fn submit(&mut self, sql: &str) -> AdapterResult<()>;
++    fn poll(&mut self, sql: &str) -> AdapterResult<Option<TaskRunRow>>;
++    fn drop_task(&mut self, sql: &str) -> AdapterResult<()>;
++    fn sleep(&mut self, duration: Duration, token: &CancellationToken) -> bool;
++}
++
++pub fn run_async_task(
++    runner: &mut dyn TaskSqlRunner,
++    cfg: &AsyncTaskConfig,
++    task_id: &str,
++    sql: &str,
++    token: &CancellationToken,
++) -> AdapterResult<()> {
++    // Allow a small grace window beyond query_timeout so StarRocks can report its own timeout failure.
++    let deadline = Duration::from_secs(cfg.timeout_secs.saturating_add(30));
++    run_async_task_with_deadline(runner, cfg, task_id, sql, token, deadline)
++}
++
++fn run_async_task_with_deadline(
++    runner: &mut dyn TaskSqlRunner,
++    cfg: &AsyncTaskConfig,
++    task_id: &str,
++    sql: &str,
++    token: &CancellationToken,
++    deadline: Duration,
++) -> AdapterResult<()> {
++    if token.is_cancelled() {
++        return Err(AdapterError::new(
++            AdapterErrorKind::Cancelled,
++            format!("StarRocks async task {task_id} cancelled before submission"),
++        ));
 +    }
-+    parts.into_iter().map(|s| s.parse().ok()).collect()
-+}
-+fn compare_versions(left: &str, right: &str) -> AdapterResult<i32> {
-+    let Some(a) = parse_numeric_version(left) else {
-+        return Err(AdapterError::new(
-+            AdapterErrorKind::Configuration,
-+            format!("Invalid StarRocks version: {left}"),
-+        ));
-+    };
-+    let Some(b) = parse_numeric_version(right) else {
-+        return Err(AdapterError::new(
-+            AdapterErrorKind::Configuration,
-+            format!("Invalid StarRocks version: {right}"),
-+        ));
-+    };
-+    Ok(a.cmp(&b) as i32)
-+}
-+impl StarRocksCapabilities {
-+    pub fn is_before(&self, version: &str) -> AdapterResult<bool> {
-+        if self.server_version.is_empty() {
++
++    let submit_sql = build_submit_task_sql(task_id, cfg.timeout_secs, sql);
++    let poll_sql = build_poll_task_sql(task_id);
++    let drop_sql = build_drop_task_sql(task_id);
++
++    runner.submit(&submit_sql)?;
++
++    let started = Instant::now();
++    let mut attempt: u32 = 1;
++    let mut missing_polls: u32 = 0;
++
++    loop {
++        if token.is_cancelled() {
++            let _ = runner.drop_task(&drop_sql);
 +            return Err(AdapterError::new(
-+                AdapterErrorKind::Configuration,
-+                "StarRocks server version is unknown",
++                AdapterErrorKind::Cancelled,
++                format!("StarRocks async task {task_id} cancelled"),
 +            ));
 +        }
-+        Ok(compare_versions(version, &self.server_version)? > 0)
-+    }
-+    pub fn is_at_or_after(&self, version: &str) -> AdapterResult<bool> {
-+        if self.server_version.is_empty() {
++
++        if started.elapsed() > deadline {
++            let _ = runner.drop_task(&drop_sql);
 +            return Err(AdapterError::new(
-+                AdapterErrorKind::Configuration,
-+                "StarRocks server version is unknown",
++                AdapterErrorKind::UnexpectedResult,
++                format!(
++                    "StarRocks async task {task_id} timed out after {}s",
++                    cfg.timeout_secs
++                ),
 +            ));
 +        }
-+        Ok(compare_versions(&self.server_version, version)? >= 0)
++
++        match runner.poll(&poll_sql)? {
++            None => {
++                missing_polls += 1;
++                if missing_polls > cfg.missing_run_max_retries {
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::UnexpectedResult,
++                        format!(
++                            "StarRocks async task {task_id} was submitted but not found in \
++                             information_schema.task_runs after {} retries",
++                            cfg.missing_run_max_retries
++                        ),
++                    ));
++                }
++                let retry_delay = Duration::from_millis(cfg.missing_run_retry_delay_ms);
++                if !runner.sleep(retry_delay, token) {
++                    let _ = runner.drop_task(&drop_sql);
++                    return Err(AdapterError::new(
++                        AdapterErrorKind::Cancelled,
++                        format!("StarRocks async task {task_id} cancelled"),
++                    ));
++                }
++            }
++            Some(row) => {
++                missing_polls = 0;
++                match row.state.to_ascii_uppercase().as_str() {
++                    "SUCCESS" | "MERGED" => return Ok(()),
++                    "FAILED" => {
++                        let msg = row.error_message.unwrap_or_default();
++                        return Err(AdapterError::new(
++                            AdapterErrorKind::UnexpectedResult,
++                            format!(
++                                "StarRocks async task {task_id} failed with status [FAILED]: {msg}"
++                            ),
++                        ));
++                    }
++                    _ => {
++                        let delay = compute_poll_delay(attempt, cfg);
++                        attempt = attempt.saturating_add(1);
++                        if !runner.sleep(delay, token) {
++                            let _ = runner.drop_task(&drop_sql);
++                            return Err(AdapterError::new(
++                                AdapterErrorKind::Cancelled,
++                                format!("StarRocks async task {task_id} cancelled"),
++                            ));
++                        }
++                    }
++                }
++            }
++        }
 +    }
 +}
++
++struct AdbcTaskRunner<'a, E: AdapterEngine + ?Sized> {
++    engine: &'a E,
++    state: Option<&'a State<'a, 'a>>,
++    ctx: &'a QueryCtx,
++    conn: &'a mut dyn Connection,
++    options: &'a Options,
++    token: CancellationToken,
++}
++
++fn child_query_ctx(parent: &QueryCtx, desc: &str) -> QueryCtx {
++    let mut ctx = QueryCtx::default().with_desc(desc);
++    if let Some(node_id) = parent.node_id() {
++        ctx = ctx.with_node_id(node_id);
++    }
++    ctx
++}
++
++impl<'a, E: AdapterEngine + ?Sized> TaskSqlRunner for AdbcTaskRunner<'a, E> {
++    fn submit(&mut self, sql: &str) -> AdapterResult<()> {
++        adbc_execute_with_options(
++            self.engine,
++            self.state,
++            self.ctx,
++            self.conn,
++            sql,
++            self.options.clone(),
++            false,
++            self.token.clone(),
++        )?;
++        Ok(())
++    }
++
++    fn poll(&mut self, sql: &str) -> AdapterResult<Option<TaskRunRow>> {
++        let poll_ctx = child_query_ctx(self.ctx, "Poll StarRocks async task");
++        let batch = adbc_execute_with_options(
++            self.engine,
++            self.state,
++            &poll_ctx,
++            self.conn,
++            sql,
++            Options::new(),
++            true,
++            self.token.clone(),
++        )?;
++        parse_task_run_batch(&batch)
++    }
++
++    fn drop_task(&mut self, sql: &str) -> AdapterResult<()> {
++        let cleanup_token = CancellationToken::never_cancels();
++        let drop_ctx = child_query_ctx(self.ctx, "Drop StarRocks async task");
++        if let Ok(mut cancel_conn) = self
++            .engine
++            .new_connection(self.state, self.ctx.node_id().cloned())
++        {
++            adbc_execute_with_options(
++                self.engine,
++                self.state,
++                &drop_ctx,
++                cancel_conn.as_mut(),
++                sql,
++                Options::new(),
++                false,
++                cleanup_token,
++            )?;
++            return Ok(());
++        }
++        adbc_execute_with_options(
++            self.engine,
++            self.state,
++            &drop_ctx,
++            self.conn,
++            sql,
++            Options::new(),
++            false,
++            cleanup_token,
++        )?;
++        Ok(())
++    }
++
++    fn sleep(&mut self, duration: Duration, token: &CancellationToken) -> bool {
++        let slice = Duration::from_millis(CANCEL_SLEEP_SLICE_MS);
++        let mut remaining = duration;
++        while !remaining.is_zero() {
++            if token.is_cancelled() {
++                return false;
++            }
++            let step = remaining.min(slice);
++            std::thread::sleep(step);
++            remaining = remaining.saturating_sub(step);
++        }
++        !token.is_cancelled()
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++pub fn execute_starrocks_async_task(
++    engine: &(impl AdapterEngine + ?Sized),
++    state: Option<&State>,
++    ctx: &QueryCtx,
++    conn: &'_ mut dyn Connection,
++    sql: &str,
++    options: &Options,
++    cfg: &AsyncTaskConfig,
++    token: CancellationToken,
++) -> AdapterResult<RecordBatch> {
++    let task_id = new_task_id();
++    let mut runner = AdbcTaskRunner {
++        engine,
++        state,
++        ctx,
++        conn,
++        options,
++        token: token.clone(),
++    };
++    run_async_task(&mut runner, cfg, &task_id, sql, &token)?;
++    Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
++}
++
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    fn caps(v: &str) -> StarRocksCapabilities {
-+        StarRocksCapabilities {
-+            server_version: v.to_string(),
++    use arrow_schema::{DataType, Field};
++    use dbt_common::cancellation::CancellationTokenSource;
++    use dbt_yaml::Mapping;
++    use std::collections::VecDeque;
++
++    struct FakeRunner {
++        submit_result: AdapterResult<()>,
++        polls: VecDeque<AdapterResult<Option<TaskRunRow>>>,
++        dropped: Vec<String>,
++        submitted: Vec<String>,
++        sleeps: Vec<Duration>,
++        cancel_on_sleep: Option<usize>,
++        sleep_count: usize,
++    }
++
++    impl FakeRunner {
++        fn new(polls: Vec<AdapterResult<Option<TaskRunRow>>>) -> Self {
++            Self {
++                submit_result: Ok(()),
++                polls: polls.into(),
++                dropped: Vec::new(),
++                submitted: Vec::new(),
++                sleeps: Vec::new(),
++                cancel_on_sleep: None,
++                sleep_count: 0,
++            }
 +        }
 +    }
++
++    impl TaskSqlRunner for FakeRunner {
++        fn submit(&mut self, sql: &str) -> AdapterResult<()> {
++            self.submitted.push(sql.to_string());
++            self.submit_result.clone()
++        }
++
++        fn poll(&mut self, _sql: &str) -> AdapterResult<Option<TaskRunRow>> {
++            self.polls.pop_front().unwrap_or(Ok(None))
++        }
++
++        fn drop_task(&mut self, sql: &str) -> AdapterResult<()> {
++            self.dropped.push(sql.to_string());
++            Ok(())
++        }
++
++        fn sleep(&mut self, duration: Duration, token: &CancellationToken) -> bool {
++            self.sleeps.push(duration);
++            self.sleep_count += 1;
++            if self.cancel_on_sleep == Some(self.sleep_count) {
++                return false;
++            }
++            !token.is_cancelled()
++        }
++    }
++
++    fn row(state: &str, err: Option<&str>, progress: Option<&str>) -> TaskRunRow {
++        TaskRunRow {
++            state: state.to_string(),
++            error_message: err.map(str::to_string),
++            progress: progress.map(str::to_string),
++        }
++    }
++
 +    #[test]
-+    fn dotted_and_suffix_versions() {
-+        assert!(caps("3.3.22").is_before("3.4.0").unwrap());
-+        assert!(!caps("3.4.0").is_before("3.4.0").unwrap());
-+        assert!(caps("4.0.10").is_before("4.1.0").unwrap());
-+        assert!(!caps("4.1.8-b16342f").is_before("4.1.8").unwrap());
-+        assert!(caps("").is_before("99.0.0").is_err());
++    fn config_parsing_defaults_and_validation() {
++        let cfg = AsyncTaskConfig::from_adapter_config(&AdapterConfig::new(Mapping::new()))
++            .expect("defaults");
++        assert_eq!(cfg, AsyncTaskConfig::default());
++
++        let valid = Mapping::from_iter([
++            ("is_async".into(), true.into()),
++            ("async_query_timeout".into(), 120.into()),
++            ("poll_interval".into(), 2.into()),
++            ("poll_max_delay".into(), 30.into()),
++            ("poll_factor".into(), 1.5.into()),
++        ]);
++        let cfg = AsyncTaskConfig::from_adapter_config(&AdapterConfig::new(valid)).expect("valid");
++        assert!(cfg.enabled);
++        assert_eq!(cfg.timeout_secs, 120);
++        assert_eq!(cfg.poll_interval_secs, 2);
++        assert_eq!(cfg.poll_max_delay_secs, 30);
++        assert_eq!(cfg.poll_factor, 1.5);
++
++        for bad in [
++            Mapping::from_iter([("is_async".into(), "maybe".into())]),
++            Mapping::from_iter([("async_query_timeout".into(), "abc".into())]),
++            Mapping::from_iter([("async_query_timeout".into(), 0.into())]),
++            Mapping::from_iter([("poll_interval".into(), 0.into())]),
++            Mapping::from_iter([("poll_max_delay".into(), 0.into())]),
++            Mapping::from_iter([("poll_factor".into(), "not_a_float".into())]),
++            Mapping::from_iter([("poll_factor".into(), "nan".into())]),
++            Mapping::from_iter([("poll_factor".into(), 0.5.into())]),
++            Mapping::from_iter([
++                ("poll_interval".into(), 10.into()),
++                ("poll_max_delay".into(), 5.into()),
++            ]),
++        ] {
++            assert!(AsyncTaskConfig::from_adapter_config(&AdapterConfig::new(bad)).is_err());
++        }
++    }
++
++    #[test]
++    fn submittable_etl_classification_handles_comments_and_hints() {
++        assert!(is_submittable_etl("CREATE TABLE t AS SELECT 1"));
++        assert!(is_submittable_etl(
++            "/* dbt comment */\n-- line comment\nCREATE TEMPORARY TABLE t AS (SELECT 1)"
++        ));
++        assert!(is_submittable_etl("INSERT INTO t SELECT 1"));
++        assert!(is_submittable_etl(
++            "insert /*+SET_VAR(dynamic_overwrite = TRUE)*/ overwrite t select 1"
++        ));
++        assert!(is_submittable_etl("CACHE SELECT * FROM t"));
++        assert!(!is_submittable_etl("SELECT 1"));
++        assert!(!is_submittable_etl("CREATE VIEW v AS SELECT 1"));
++        assert!(!is_submittable_etl("SUBMIT TASK x AS SELECT 1"));
++        assert!(!is_submittable_etl("DROP TASK x"));
++        assert!(!is_submittable_etl("-- only comment"));
++        assert!(!is_submittable_etl("/* unterminated comment"));
++        assert!(!is_submittable_etl("   "));
++    }
++
++    #[test]
++    fn sql_builders_and_backoff_math() {
++        let id = new_task_id();
++        assert!(id.starts_with("dbt_"));
++        assert_eq!(id.len(), 36);
++        assert_eq!(
++            build_submit_task_sql("t`1", 45, "CREATE TABLE x AS SELECT 1"),
++            "submit /*+set_var(query_timeout=45)*/ task `t``1` as CREATE TABLE x AS SELECT 1"
++        );
++        assert!(build_poll_task_sql("a'b").contains("task_name = 'a''b'"));
++        assert_eq!(build_drop_task_sql("t`1"), "DROP TASK `t``1`");
++
++        let cfg = AsyncTaskConfig {
++            poll_interval_secs: 2,
++            poll_max_delay_secs: 10,
++            poll_factor: 2.0,
++            ..Default::default()
++        };
++        assert_eq!(compute_poll_delay(1, &cfg), Duration::from_secs(4));
++        assert_eq!(compute_poll_delay(2, &cfg), Duration::from_secs(8));
++        assert_eq!(compute_poll_delay(3, &cfg), Duration::from_secs(10));
++    }
++
++    #[test]
++    fn parse_task_run_batch_handles_empty_values_and_nulls() {
++        let empty = RecordBatch::new_empty(Arc::new(Schema::empty()));
++        assert_eq!(parse_task_run_batch(&empty).unwrap(), None);
++
++        let schema = Arc::new(Schema::new(vec![
++            Field::new("state", DataType::Utf8, true),
++            Field::new("error_message", DataType::Utf8, true),
++            Field::new("progress", DataType::Utf8, true),
++        ]));
++        let batch = RecordBatch::try_new(
++            schema.clone(),
++            vec![
++                Arc::new(StringArray::from(vec![Some("RUNNING")])),
++                Arc::new(StringArray::from(vec![Some("")])),
++                Arc::new(StringArray::from(vec![Some("50%")])),
++            ],
++        )
++        .unwrap();
++        assert_eq!(
++            parse_task_run_batch(&batch).unwrap(),
++            Some(row("RUNNING", None, Some("50%")))
++        );
++
++        let null_batch = RecordBatch::try_new(
++            schema,
++            vec![
++                Arc::new(StringArray::from(vec![None::<&str>])),
++                Arc::new(StringArray::from(vec![Some("boom")])),
++                Arc::new(StringArray::from(vec![None::<&str>])),
++            ],
++        )
++        .unwrap();
++        assert_eq!(
++            parse_task_run_batch(&null_batch).unwrap(),
++            Some(row("UNKNOWN", Some("boom"), None))
++        );
++    }
++
++    #[test]
++    fn run_async_task_succeeds_after_missing_and_running_polls() {
++        let cfg = AsyncTaskConfig {
++            enabled: true,
++            missing_run_max_retries: 2,
++            missing_run_retry_delay_ms: 1,
++            ..Default::default()
++        };
++        let mut runner = FakeRunner::new(vec![
++            Ok(None),
++            Ok(Some(row("PENDING", None, Some("0%")))),
++            Ok(Some(row("RUNNING", None, Some("50%")))),
++            Ok(Some(row("SUCCESS", None, Some("100%")))),
++        ]);
++        let token = CancellationToken::never_cancels();
++        run_async_task(&mut runner, &cfg, "t1", "INSERT INTO a SELECT 1", &token).unwrap();
++        assert_eq!(runner.submitted.len(), 1);
++        assert!(runner.dropped.is_empty());
++        assert_eq!(runner.sleeps.len(), 3);
++    }
++
++    #[test]
++    fn run_async_task_handles_merged_failed_missing_and_cancellation() {
++        let cfg = AsyncTaskConfig {
++            enabled: true,
++            missing_run_max_retries: 1,
++            missing_run_retry_delay_ms: 1,
++            ..Default::default()
++        };
++        let token = CancellationToken::never_cancels();
++
++        // MERGED succeeds
++        let mut runner = FakeRunner::new(vec![Ok(Some(row("MERGED", None, None)))]);
++        run_async_task(
++            &mut runner,
++            &cfg,
++            "t_merged",
++            "INSERT INTO a SELECT 1",
++            &token,
++        )
++        .unwrap();
++
++        // FAILED returns error
++        let mut runner = FakeRunner::new(vec![Ok(Some(row("FAILED", Some("OOM"), None)))]);
++        let err = run_async_task(
++            &mut runner,
++            &cfg,
++            "t_fail",
++            "INSERT INTO a SELECT 1",
++            &token,
++        )
++        .unwrap_err();
++        assert!(err.message().contains("OOM"));
++
++        // Exhausted missing retries
++        let mut runner = FakeRunner::new(vec![Ok(None), Ok(None)]);
++        let err = run_async_task(
++            &mut runner,
++            &cfg,
++            "t_miss",
++            "INSERT INTO a SELECT 1",
++            &token,
++        )
++        .unwrap_err();
++        assert!(err.message().contains("not found"));
++
++        // Pre-cancelled token does not submit
++        let cts = CancellationTokenSource::new();
++        let cancelled = cts.token();
++        cts.cancel();
++        let mut runner = FakeRunner::new(vec![]);
++        let err = run_async_task(
++            &mut runner,
++            &cfg,
++            "t_pre",
++            "INSERT INTO a SELECT 1",
++            &cancelled,
++        )
++        .unwrap_err();
++        assert_eq!(err.kind(), AdapterErrorKind::Cancelled);
++        assert!(runner.submitted.is_empty());
++
++        // Cancelled during sleep while running drops task
++        let mut runner = FakeRunner::new(vec![Ok(Some(row("RUNNING", None, None)))]);
++        runner.cancel_on_sleep = Some(1);
++        let err = run_async_task(&mut runner, &cfg, "t_can", "INSERT INTO a SELECT 1", &token)
++            .unwrap_err();
++        assert_eq!(err.kind(), AdapterErrorKind::Cancelled);
++        assert_eq!(runner.dropped, vec!["DROP TASK `t_can`"]);
++
++        // Cancelled during missing-run retry sleep drops task
++        let mut runner = FakeRunner::new(vec![Ok(None)]);
++        runner.cancel_on_sleep = Some(1);
++        let err = run_async_task(
++            &mut runner,
++            &cfg,
++            "t_can2",
++            "INSERT INTO a SELECT 1",
++            &token,
++        )
++        .unwrap_err();
++        assert_eq!(err.kind(), AdapterErrorKind::Cancelled);
++        assert_eq!(runner.dropped, vec!["DROP TASK `t_can2`"]);
++
++        // Deadline exceeded drops task and reports timeout
++        let mut runner = FakeRunner::new(vec![Ok(Some(row("RUNNING", None, None)))]);
++        let err = run_async_task_with_deadline(
++            &mut runner,
++            &cfg,
++            "t_timeout",
++            "INSERT INTO a SELECT 1",
++            &token,
++            Duration::ZERO,
++        )
++        .unwrap_err();
++        assert!(err.message().contains("timed out"));
++        assert_eq!(runner.dropped, vec!["DROP TASK `t_timeout`"]);
++
++        // Cancelled right after submit (top of poll loop) drops task
++        struct CancelOnSubmitRunner {
++            cts: CancellationTokenSource,
++            dropped: Vec<String>,
++        }
++        impl TaskSqlRunner for CancelOnSubmitRunner {
++            fn submit(&mut self, _sql: &str) -> AdapterResult<()> {
++                self.cts.cancel();
++                Ok(())
++            }
++            fn poll(&mut self, _sql: &str) -> AdapterResult<Option<TaskRunRow>> {
++                Ok(None)
++            }
++            fn drop_task(&mut self, sql: &str) -> AdapterResult<()> {
++                self.dropped.push(sql.to_string());
++                Ok(())
++            }
++            fn sleep(&mut self, _duration: Duration, _token: &CancellationToken) -> bool {
++                false
++            }
++        }
++        let cts2 = CancellationTokenSource::new();
++        let tok2 = cts2.token();
++        let mut cancel_runner = CancelOnSubmitRunner {
++            cts: cts2,
++            dropped: Vec::new(),
++        };
++        let err = run_async_task(
++            &mut cancel_runner,
++            &cfg,
++            "t_post_submit",
++            "INSERT INTO a SELECT 1",
++            &tok2,
++        )
++        .unwrap_err();
++        assert_eq!(err.kind(), AdapterErrorKind::Cancelled);
++        assert_eq!(cancel_runner.dropped, vec!["DROP TASK `t_post_submit`"]);
++    }
++
++    #[test]
++    fn adbc_task_runner_executes_polls_sleeps_and_drops_on_cancel() {
++        use crate::metadata::starrocks::test_support::FakeStarRocksEngine;
++
++        let poll_schema = Arc::new(Schema::new(vec![
++            Field::new("state", DataType::Utf8, true),
++            Field::new("error_message", DataType::Utf8, true),
++            Field::new("progress", DataType::Utf8, true),
++        ]));
++        let running_batch = RecordBatch::try_new(
++            poll_schema.clone(),
++            vec![
++                Arc::new(StringArray::from(vec![Some("RUNNING")])),
++                Arc::new(StringArray::from(vec![Some("")])),
++                Arc::new(StringArray::from(vec![Some("50%")])),
++            ],
++        )
++        .unwrap();
++        let success_batch = RecordBatch::try_new(
++            poll_schema,
++            vec![
++                Arc::new(StringArray::from(vec![Some("SUCCESS")])),
++                Arc::new(StringArray::from(vec![Some("")])),
++                Arc::new(StringArray::from(vec![Some("100%")])),
++            ],
++        )
++        .unwrap();
++
++        let engine = FakeStarRocksEngine::from_responses(vec![
++            Ok(RecordBatch::new_empty(Arc::new(Schema::empty()))), // submit
++            Ok(running_batch),                                     // poll 1
++            Ok(success_batch),                                     // poll 2
++        ]);
++        let mut conn = engine.make_conn();
++        let ctx = QueryCtx::default()
++            .with_desc("test async")
++            .with_node_id("model.pkg.async_test");
++        let cfg = AsyncTaskConfig {
++            enabled: true,
++            poll_interval_secs: 1,
++            poll_max_delay_secs: 1,
++            poll_factor: 1.0,
++            missing_run_max_retries: 1,
++            missing_run_retry_delay_ms: 1,
++            ..Default::default()
++        };
++        let batch = execute_starrocks_async_task(
++            &engine,
++            None,
++            &ctx,
++            &mut conn,
++            "INSERT INTO t SELECT 1",
++            &Options::new(),
++            &cfg,
++            CancellationToken::never_cancels(),
++        )
++        .unwrap();
++        assert_eq!(batch.num_rows(), 0);
++        let sqls = engine.executed_sql.lock().unwrap().clone();
++        assert_eq!(sqls.len(), 3);
++        assert!(sqls[0].starts_with("submit "));
++        assert!(sqls[1].contains("information_schema.task_runs"));
++
++        // Exercise AdbcTaskRunner::drop_task (separate connection + fallback) and cancelled sleep.
++        let mut engine_drop = FakeStarRocksEngine::from_responses(vec![
++            Ok(RecordBatch::new_empty(Arc::new(Schema::empty()))),
++            Ok(RecordBatch::new_empty(Arc::new(Schema::empty()))),
++        ]);
++        let mut conn2 = engine_drop.make_conn();
++        let opts = Options::new();
++        {
++            let mut runner = AdbcTaskRunner {
++                engine: &engine_drop,
++                state: None,
++                ctx: &ctx,
++                conn: &mut conn2,
++                options: &opts,
++                token: CancellationToken::never_cancels(),
++            };
++            runner.drop_task("DROP TASK `separate`").unwrap();
++            let cts = CancellationTokenSource::new();
++            let cancelled = cts.token();
++            cts.cancel();
++            assert!(!runner.sleep(Duration::from_millis(10), &cancelled));
++            assert!(runner.sleep(
++                Duration::from_millis(1),
++                &CancellationToken::never_cancels()
++            ));
++        }
++        engine_drop.fail_new_connection = true;
++        {
++            let mut runner = AdbcTaskRunner {
++                engine: &engine_drop,
++                state: None,
++                ctx: &ctx,
++                conn: &mut conn2,
++                options: &opts,
++                token: CancellationToken::never_cancels(),
++            };
++            runner.drop_task("DROP TASK `fallback`").unwrap();
++        }
++        let drop_sqls = engine_drop.executed_sql.lock().unwrap().clone();
++        assert_eq!(
++            drop_sqls,
++            vec!["DROP TASK `separate`", "DROP TASK `fallback`"]
++        );
++
++        // Exercise ADBC error propagation across submit, poll, and drop_task (both paths).
++        let adbc_err = || {
++            Err(adbc_core::error::Error::with_message_and_status(
++                "simulated adbc failure",
++                adbc_core::error::Status::Internal,
++            ))
++        };
++        let mut engine_err = FakeStarRocksEngine::from_responses(vec![
++            adbc_err(),
++            adbc_err(),
++            adbc_err(),
++            adbc_err(),
++        ]);
++        let mut conn3 = engine_err.make_conn();
++        {
++            let mut runner = AdbcTaskRunner {
++                engine: &engine_err,
++                state: None,
++                ctx: &ctx,
++                conn: &mut conn3,
++                options: &opts,
++                token: CancellationToken::never_cancels(),
++            };
++            assert!(runner.submit("SUBMIT TASK x AS SELECT 1").is_err());
++            assert!(runner.poll("SELECT 1").is_err());
++            assert!(runner.drop_task("DROP TASK `x`").is_err());
++        }
++        engine_err.fail_new_connection = true;
++        {
++            let mut runner = AdbcTaskRunner {
++                engine: &engine_err,
++                state: None,
++                ctx: &ctx,
++                conn: &mut conn3,
++                options: &opts,
++                token: CancellationToken::never_cancels(),
++            };
++            assert!(runner.drop_task("DROP TASK `x`").is_err());
++        }
++    }
++}
+diff --git a/crates/dbt-adapter/src/metadata/starrocks/test_support.rs b/crates/dbt-adapter/src/metadata/starrocks/test_support.rs
+new file mode 100644
+index 0000000..9c58923
+--- /dev/null
++++ b/crates/dbt-adapter/src/metadata/starrocks/test_support.rs
+@@ -0,0 +1,260 @@
++use std::borrow::Cow;
++use std::collections::{BTreeMap, VecDeque};
++use std::sync::{Arc, Mutex};
++
++use adbc_core::PartitionedResult;
++use adbc_core::options::{OptionStatement, OptionValue};
++use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
++use arrow_schema::Schema;
++use dbt_adapter_core::AdapterType;
++use dbt_adbc::{Backend, Connection, QueryCtx, Statement};
++use dbt_auth::AdapterConfig;
++use dbt_common::behavior_flags::Behavior;
++use dbt_common::cancellation::CancellationToken;
++use dbt_schemas::schemas::common::ResolvedQuoting;
++use dbt_yaml::Mapping;
++use minijinja::State;
++
++use crate::AdapterResult;
++use crate::cache::RelationCache;
++use crate::engine::query_comment::QueryCommentConfig;
++use crate::engine::retry::QueryRetryPolicy;
++use crate::engine::{AdapterEngine, Options};
++use crate::errors::{AdapterError, AdapterErrorKind};
++use crate::sql_types::{DefaultTypeOps, TypeOps};
++use crate::stmt_splitter::{DefaultStmtSplitter, StmtSplitter};
++
++pub type SqlHandler =
++    Arc<Mutex<Box<dyn FnMut(&str) -> adbc_core::error::Result<RecordBatch> + Send>>>;
++
++pub struct FakeStatement {
++    sql: String,
++    handler: SqlHandler,
++}
++
++impl Statement for FakeStatement {
++    fn bind(&mut self, _batch: RecordBatch) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn bind_stream(
++        &mut self,
++        _reader: Box<dyn RecordBatchReader + Send>,
++    ) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn execute<'a>(
++        &'a mut self,
++    ) -> adbc_core::error::Result<Box<dyn RecordBatchReader + Send + 'a>> {
++        let batch = (self.handler.lock().unwrap())(&self.sql)?;
++        let schema = batch.schema();
++        Ok(Box::new(RecordBatchIterator::new(vec![Ok(batch)], schema)))
++    }
++    fn execute_update(&mut self) -> adbc_core::error::Result<Option<i64>> {
++        let _ = (self.handler.lock().unwrap())(&self.sql)?;
++        Ok(Some(0))
++    }
++    fn execute_schema(&mut self) -> adbc_core::error::Result<Schema> {
++        Ok(Schema::empty())
++    }
++    fn execute_partitions(&mut self) -> adbc_core::error::Result<PartitionedResult> {
++        Err(adbc_core::error::Error::with_message_and_status(
++            "not implemented",
++            adbc_core::error::Status::NotImplemented,
++        ))
++    }
++    fn get_parameter_schema(&self) -> adbc_core::error::Result<Schema> {
++        Ok(Schema::empty())
++    }
++    fn prepare(&mut self) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn set_sql_query(&mut self, sql: &str) -> adbc_core::error::Result<()> {
++        self.sql = sql.to_string();
++        Ok(())
++    }
++    fn set_substrait_plan(&mut self, _plan: &[u8]) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn cancel(&mut self) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn set_option(
++        &mut self,
++        _key: OptionStatement,
++        _value: OptionValue,
++    ) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++}
++
++pub struct FakeConnection {
++    pub handler: SqlHandler,
++}
++
++impl Connection for FakeConnection {
++    fn new_statement(&mut self) -> adbc_core::error::Result<Box<dyn Statement>> {
++        Ok(Box::new(FakeStatement {
++            sql: String::new(),
++            handler: self.handler.clone(),
++        }))
++    }
++    fn cancel(&mut self) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn commit(&mut self) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn rollback(&mut self) -> adbc_core::error::Result<()> {
++        Ok(())
++    }
++    fn get_table_schema(
++        &self,
++        _catalog: Option<&str>,
++        _db_schema: Option<&str>,
++        _table_name: &str,
++    ) -> adbc_core::error::Result<Schema> {
++        Ok(Schema::empty())
++    }
++    fn get_objects<'a>(
++        &'a self,
++        _depth: adbc_core::options::ObjectDepth,
++        _catalog: Option<&'a str>,
++        _db_schema: Option<&'a str>,
++        _table_name: Option<&'a str>,
++        _table_type: Option<Vec<&'a str>>,
++        _column_name: Option<&'a str>,
++    ) -> adbc_core::error::Result<Box<dyn RecordBatchReader + Send + 'a>> {
++        Ok(Box::new(RecordBatchIterator::new(
++            Vec::<Result<RecordBatch, arrow_schema::ArrowError>>::new(),
++            Arc::new(Schema::empty()),
++        )))
++    }
++}
++
++pub struct FakeStarRocksEngine {
++    config: AdapterConfig,
++    quoting: ResolvedQuoting,
++    query_comment: QueryCommentConfig,
++    retry_policy: QueryRetryPolicy,
++    type_ops: Arc<dyn TypeOps>,
++    splitter: DefaultStmtSplitter,
++    relation_cache: Arc<RelationCache>,
++    behavior: Arc<Behavior>,
++    behavior_overrides: BTreeMap<String, bool>,
++    pub handler: SqlHandler,
++    pub fail_new_connection: bool,
++    pub executed_sql: Arc<Mutex<Vec<String>>>,
++}
++
++impl FakeStarRocksEngine {
++    pub fn from_responses(responses: Vec<adbc_core::error::Result<RecordBatch>>) -> Self {
++        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
++        let executed_sql = Arc::new(Mutex::new(Vec::new()));
++        let sql_log = executed_sql.clone();
++        let handler: SqlHandler = Arc::new(Mutex::new(Box::new(move |sql: &str| {
++            sql_log.lock().unwrap().push(sql.to_string());
++            queue
++                .lock()
++                .unwrap()
++                .pop_front()
++                .unwrap_or_else(|| Ok(RecordBatch::new_empty(Arc::new(Schema::empty()))))
++        })));
++        let config = AdapterConfig::new(Mapping::new());
++        let retry_policy = QueryRetryPolicy::new(AdapterType::StarRocks, &config);
++        Self {
++            config,
++            quoting: ResolvedQuoting::trues(),
++            query_comment: QueryCommentConfig::from_query_comment(
++                None,
++                AdapterType::StarRocks,
++                false,
++                None,
++            ),
++            retry_policy,
++            type_ops: Arc::new(DefaultTypeOps::new(AdapterType::StarRocks)),
++            splitter: DefaultStmtSplitter,
++            relation_cache: Arc::new(RelationCache::default()),
++            behavior: Arc::new(Behavior::default()),
++            behavior_overrides: BTreeMap::new(),
++            handler,
++            fail_new_connection: false,
++            executed_sql,
++        }
++    }
++
++    pub fn make_conn(&self) -> FakeConnection {
++        FakeConnection {
++            handler: self.handler.clone(),
++        }
++    }
++}
++
++impl AdapterEngine for FakeStarRocksEngine {
++    fn adapter_type(&self) -> AdapterType {
++        AdapterType::StarRocks
++    }
++    fn backend(&self) -> Backend {
++        Backend::StarRocks
++    }
++    fn quoting(&self) -> ResolvedQuoting {
++        self.quoting
++    }
++    fn splitter(&self) -> &dyn StmtSplitter {
++        &self.splitter
++    }
++    fn type_ops(&self) -> &Arc<dyn TypeOps> {
++        &self.type_ops
++    }
++    fn query_comment(&self) -> &QueryCommentConfig {
++        &self.query_comment
++    }
++    fn config(&self, key: &str) -> Option<Cow<'_, str>> {
++        self.config.get_string(key)
++    }
++    fn get_config(&self) -> &AdapterConfig {
++        &self.config
++    }
++    fn query_retry_policy(&self) -> &QueryRetryPolicy {
++        &self.retry_policy
++    }
++    fn relation_cache(&self) -> &Arc<RelationCache> {
++        &self.relation_cache
++    }
++    fn behavior(&self) -> &Arc<Behavior> {
++        &self.behavior
++    }
++    fn behavior_flag_overrides(&self) -> &BTreeMap<String, bool> {
++        &self.behavior_overrides
++    }
++    fn new_connection(
++        &self,
++        _state: Option<&State>,
++        _node_id: Option<String>,
++    ) -> AdapterResult<Box<dyn Connection>> {
++        if self.fail_new_connection {
++            return Err(AdapterError::new(
++                AdapterErrorKind::Internal,
++                "simulated new_connection failure",
++            ));
++        }
++        Ok(Box::new(self.make_conn()))
++    }
++    fn new_connection_with_config(
++        &self,
++        _config: &AdapterConfig,
++    ) -> AdapterResult<Box<dyn Connection>> {
++        self.new_connection(None, None)
++    }
++    fn execute_with_options(
++        &self,
++        state: Option<&State>,
++        ctx: &QueryCtx,
++        conn: &'_ mut dyn Connection,
++        sql: &str,
++        options: Options,
++        fetch: bool,
++        token: CancellationToken,
++    ) -> AdapterResult<RecordBatch> {
++        crate::engine::adbc_execute_with_options(self, state, ctx, conn, sql, options, fetch, token)
 +    }
 +}
 diff --git a/crates/dbt-adapter/src/relation/factory.rs b/crates/dbt-adapter/src/relation/factory.rs
@@ -1985,286 +2764,6 @@ index 8faea97..6bbb8d6 100644
          Backend::Generic { .. } => unimplemented!("generic backend authentication"),
      }
  }
-diff --git a/crates/dbt-auth/src/starrocks/mod.rs b/crates/dbt-auth/src/starrocks/mod.rs
-new file mode 100644
-index 0000000..0ace28d
---- /dev/null
-+++ b/crates/dbt-auth/src/starrocks/mod.rs
-@@ -0,0 +1,274 @@
-+use crate::{AdapterConfig, Auth, AuthError, AuthWarningPrinter, auth_configure_pipeline};
-+use database::Builder as DatabaseBuilder;
-+use dbt_adbc::{Backend, database};
-+use std::borrow::Cow;
-+
-+const DEFAULT_HOST: &str = "localhost";
-+const DEFAULT_PORT: &str = "9030";
-+const DEFAULT_USER: &str = "root";
-+
-+#[derive(Debug)]
-+enum StarRocksAuthIR<'a> {
-+    UserPass {
-+        user: &'a str,
-+        password: Cow<'a, str>,
-+        host: &'a str,
-+        port: Cow<'a, str>,
-+        database: Option<&'a str>,
-+        schema: Option<&'a str>,
-+        charset: Option<&'a str>,
-+        ssl_verify_cert: Option<bool>,
-+        connect_timeout: Option<Cow<'a, str>>,
-+        read_timeout: Option<Cow<'a, str>>,
-+        write_timeout: Option<Cow<'a, str>>,
-+    },
-+}
-+
-+impl<'a> StarRocksAuthIR<'a> {
-+    fn apply(
-+        self,
-+        mut builder: DatabaseBuilder,
-+        _warning_printer: &dyn AuthWarningPrinter,
-+    ) -> Result<DatabaseBuilder, AuthError> {
-+        match self {
-+            Self::UserPass {
-+                user,
-+                password,
-+                host,
-+                port,
-+                database,
-+                schema,
-+                charset,
-+                ssl_verify_cert,
-+                connect_timeout,
-+                read_timeout,
-+                write_timeout,
-+            } => {
-+                let mut uri = format!("mysql://{host}:{port}");
-+                let database = database.unwrap_or("default_catalog");
-+                uri.push('/');
-+                uri.push_str(database);
-+                if let Some(schema) = schema {
-+                    uri.push('.');
-+                    uri.push_str(schema);
-+                }
-+                let mut params = Vec::new();
-+                if let Some(charset) = charset {
-+                    params.push(format!("charset={charset}"));
-+                }
-+                // Match v1 mysql-connector: TLS is on by default but unverified unless requested.
-+                if ssl_verify_cert == Some(true) {
-+                    params.push("tls=true".to_string());
-+                } else {
-+                    // preferred attempts TLS and permits plaintext fallback for non-TLS servers.
-+                    params.push("tls=preferred".to_string());
-+                }
-+                for (name, value) in [
-+                    ("timeout", connect_timeout),
-+                    ("readTimeout", read_timeout),
-+                    ("writeTimeout", write_timeout),
-+                ] {
-+                    if let Some(value) = value {
-+                        let value = if value.chars().all(|c| c.is_ascii_digit()) {
-+                            format!("{value}s")
-+                        } else {
-+                            value.to_string()
-+                        };
-+                        params.push(format!("{name}={value}"));
-+                    }
-+                }
-+                if !params.is_empty() {
-+                    uri.push('?');
-+                    uri.push_str(&params.join("&"));
-+                }
-+                builder.with_parse_uri(uri)?;
-+                builder.with_username(user);
-+                builder.with_password(password.as_ref());
-+            }
-+        }
-+        Ok(builder)
-+    }
-+}
-+
-+fn parse_auth<'a>(
-+    config: &'a AdapterConfig,
-+    _warning_printer: &dyn AuthWarningPrinter,
-+) -> Result<StarRocksAuthIR<'a>, AuthError> {
-+    if let (Some(database), Some(schema)) = (config.get_str("database"), config.get_str("schema")) {
-+        if database != schema {
-+            return Err(AuthError::config(
-+                "StarRocks database must be omitted or equal schema",
-+            ));
-+        }
-+    }
-+    for key in ["ssl_ca", "ssl_cert", "ssl_key"] {
-+        if config.get_str(key).is_some_and(|v| !v.is_empty()) {
-+            return Err(AuthError::config(format!(
-+                "StarRocks {key} is not supported by the MySQL ADBC driver; use SSL_CERT_FILE or system trust"
-+            )));
-+        }
-+    }
-+    if config
-+        .get_str("auth_plugin")
-+        .is_some_and(|v| !v.is_empty() && v != "mysql_native_password")
-+    {
-+        return Err(AuthError::config(
-+            "StarRocks auth_plugin is not supported by the MySQL ADBC password path",
-+        ));
-+    }
-+    if config
-+        .get_str("openid_token_file")
-+        .is_some_and(|v| !v.is_empty())
-+    {
-+        return Err(AuthError::config(
-+            "StarRocks openid_token_file is not supported by the MySQL ADBC password path",
-+        ));
-+    }
-+    if config
-+        .get_string("ssl_verify_identity")
-+        .is_some_and(|v| v == "false")
-+    {
-+        return Err(AuthError::config(
-+            "StarRocks ssl_verify_identity=false is not supported by the MySQL ADBC driver",
-+        ));
-+    }
-+    Ok(StarRocksAuthIR::UserPass {
-+        user: config.get_str("user").unwrap_or(DEFAULT_USER),
-+        password: config.get_string("password").unwrap_or(Cow::Borrowed("")),
-+        host: config.get_str("host").unwrap_or(DEFAULT_HOST),
-+        port: config
-+            .get_string("port")
-+            .unwrap_or(Cow::Borrowed(DEFAULT_PORT)),
-+        database: config.get_str("catalog"),
-+        schema: config.get_str("schema"),
-+        charset: config.get_str("charset"),
-+        ssl_verify_cert: config
-+            .get_string("ssl_verify_cert")
-+            .and_then(|v| v.parse().ok()),
-+        connect_timeout: config.get_string("connect_timeout"),
-+        read_timeout: config.get_string("read_timeout"),
-+        write_timeout: config.get_string("write_timeout"),
-+    })
-+}
-+
-+fn apply_connection_args(
-+    _config: &AdapterConfig,
-+    builder: DatabaseBuilder,
-+    _warning_printer: &dyn AuthWarningPrinter,
-+) -> Result<DatabaseBuilder, AuthError> {
-+    Ok(builder)
-+}
-+
-+pub struct StarRocksAuth {
-+    pub warning_printer: Box<dyn AuthWarningPrinter>,
-+}
-+
-+impl StarRocksAuth {
-+    pub fn new(warning_printer: Box<dyn AuthWarningPrinter>) -> Self {
-+        Self { warning_printer }
-+    }
-+}
-+
-+impl Auth for StarRocksAuth {
-+    fn backend(&self) -> Backend {
-+        Backend::StarRocks
-+    }
-+
-+    fn configure(&self, config: &AdapterConfig) -> Result<database::Builder, AuthError> {
-+        auth_configure_pipeline!(self, &config, parse_auth, apply_connection_args)
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    use crate::test_options::{option_str_value, uri_value};
-+    use adbc_core::options::OptionDatabase;
-+    use dbt_test_primitives::assert_contains;
-+    use dbt_yaml::Mapping;
-+
-+    #[test]
-+    fn defaults_use_mysql_protocol_and_starrocks_port() {
-+        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
-+            .configure(&AdapterConfig::new(Mapping::new()))
-+            .expect("configure");
-+        assert_contains!(
-+            &uri_value(&builder),
-+            "mysql://localhost:9030/default_catalog"
-+        );
-+        assert_contains!(&uri_value(&builder), "tls=preferred");
-+        let username = builder.clone().into_iter().find_map(|(k, v)| {
-+            matches!(k, OptionDatabase::Username).then(|| option_str_value(&v).to_string())
-+        });
-+        assert_eq!(username.as_deref(), Some("root"));
-+    }
-+
-+    #[test]
-+    fn custom_connection_options_are_forwarded() {
-+        let config = Mapping::from_iter([
-+            ("host".into(), "sr.example.test".into()),
-+            ("port".into(), "9031".into()),
-+            ("user".into(), "analytics".into()),
-+            ("password".into(), "secret".into()),
-+            ("database".into(), "analytics".into()),
-+            ("catalog".into(), "iceberg_catalog".into()),
-+            ("schema".into(), "analytics".into()),
-+            ("charset".into(), "utf8mb4".into()),
-+            ("connect_timeout".into(), "10".into()),
-+            ("read_timeout".into(), "11".into()),
-+            ("write_timeout".into(), "12".into()),
-+        ]);
-+        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
-+            .configure(&AdapterConfig::new(config))
-+            .expect("configure");
-+        let uri = uri_value(&builder);
-+        assert_contains!(
-+            &uri,
-+            "mysql://sr.example.test:9031/iceberg_catalog.analytics"
-+        );
-+        assert_contains!(&uri, "charset=utf8mb4");
-+        let username = builder.clone().into_iter().find_map(|(k, v)| {
-+            matches!(k, OptionDatabase::Username).then(|| option_str_value(&v).to_string())
-+        });
-+        assert_eq!(username.as_deref(), Some("analytics"));
-+        assert_contains!(&uri, "timeout=10s");
-+        assert_contains!(&uri, "readTimeout=11s");
-+        assert_contains!(&uri, "writeTimeout=12s");
-+    }
-+    #[test]
-+    fn verified_tls_uses_true_instead_of_preferred() {
-+        let config = Mapping::from_iter([("ssl_verify_cert".into(), true.into())]);
-+        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
-+            .configure(&AdapterConfig::new(config))
-+            .expect("configure");
-+        assert_contains!(&uri_value(&builder), "tls=true");
-+    }
-+    #[test]
-+    fn database_alias_must_equal_schema() {
-+        let config = Mapping::from_iter([
-+            ("database".into(), "other".into()),
-+            ("schema".into(), "analytics".into()),
-+        ]);
-+        assert!(
-+            StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
-+                .configure(&AdapterConfig::new(config))
-+                .is_err()
-+        );
-+    }
-+    #[test]
-+    fn timeout_durations_preserve_existing_units() {
-+        let config = Mapping::from_iter([
-+            ("connect_timeout".into(), "1s".into()),
-+            ("read_timeout".into(), "500ms".into()),
-+            ("write_timeout".into(), "1m".into()),
-+        ]);
-+        let builder = StarRocksAuth::new(Box::new(crate::NoopAuthWarningPrinter))
-+            .configure(&AdapterConfig::new(config))
-+            .expect("configure");
-+        let uri = uri_value(&builder);
-+        assert_contains!(&uri, "timeout=1s");
-+        assert_contains!(&uri, "readTimeout=500ms");
-+        assert_contains!(&uri, "writeTimeout=1m");
-+        assert!(!uri.contains("1ss"));
-+    }
-+}
 diff --git a/crates/dbt-df-providers/src/seed_io.rs b/crates/dbt-df-providers/src/seed_io.rs
 index 8a1d459..9e521bc 100644
 --- a/crates/dbt-df-providers/src/seed_io.rs
@@ -2281,22 +2780,419 @@ index 8a1d459..9e521bc 100644
          (false, AdapterType::Starburst) => todo!("Starburst"),
          (false, AdapterType::Athena) => todo!("Athena"),
 diff --git a/crates/dbt-init/src/profile_setup.rs b/crates/dbt-init/src/profile_setup.rs
-index 9bd210b..6707ae3 100644
+index 9bd210b..d25f50a 100644
 --- a/crates/dbt-init/src/profile_setup.rs
 +++ b/crates/dbt-init/src/profile_setup.rs
-@@ -409,6 +409,12 @@ impl ProfileSetup {
+@@ -1,7 +1,7 @@
+ use crate::adapter_config::{
+     setup_bigquery_profile, setup_clickhouse_profile, setup_databricks_profile,
+     setup_exasol_profile, setup_fabric_profile, setup_postgres_profile, setup_redshift_profile,
+-    setup_snowflake_profile,
++    setup_snowflake_profile, setup_starrocks_profile,
+ };
+ // Re-exported so `crate::profile_setup::{ProfileTarget, Profiles}` keeps resolving.
+ pub use crate::adapter_config::{ProfileTarget, Profiles};
+@@ -182,6 +182,7 @@ impl ProfileSetup {
+             AdapterType::Postgres,
+             AdapterType::Redshift,
+             AdapterType::Fabric,
++            AdapterType::StarRocks,
+         ]
+     }
+ 
+@@ -409,6 +410,13 @@ impl ProfileSetup {
                  };
                  DbConfig::Exasol(setup_exasol_profile(exasol_config.map(Box::as_ref))?)
              }
 +            AdapterType::StarRocks => {
-+                return Err(fs_err!(
-+                    ErrorCode::Generic,
-+                    "StarRocks interactive profile setup is not yet implemented; create profiles.yml manually."
-+                ));
++                let starrocks_config = match existing_config {
++                    Some(DbConfig::StarRocks(config)) => Some(config),
++                    _ => None,
++                };
++                DbConfig::StarRocks(setup_starrocks_profile(starrocks_config.map(Box::as_ref))?)
 +            }
              AdapterType::Starburst => todo!("Starburst"),
              AdapterType::Athena => todo!("Athena"),
              AdapterType::Trino => todo!("Trino"),
+diff --git a/crates/dbt-profile-schemas/src/headless.rs b/crates/dbt-profile-schemas/src/headless.rs
+index a15d134..e68d9df 100644
+--- a/crates/dbt-profile-schemas/src/headless.rs
++++ b/crates/dbt-profile-schemas/src/headless.rs
+@@ -10,7 +10,7 @@ use dbt_adapter_core::AdapterType;
+ use dbt_common::{ErrorCode, FsResult, fs_err};
+ use dbt_schemas::schemas::profiles::{
+     BigqueryDbConfig, ClickHouseDbConfig, DatabricksDbConfig, DbConfig, ExasolDbConfig,
+-    FabricDbConfig, PostgresDbConfig, RedshiftDbConfig, SnowflakeDbConfig,
++    FabricDbConfig, PostgresDbConfig, RedshiftDbConfig, SnowflakeDbConfig, StarRocksDbConfig,
+ };
+ use dbt_schemas::schemas::serde::StringOrInteger;
+ 
+@@ -31,6 +31,7 @@ pub fn supported_adapters() -> Vec<AdapterType> {
+         AdapterType::Postgres,
+         AdapterType::Redshift,
+         AdapterType::Fabric,
++        AdapterType::StarRocks,
+     ]
+ }
+ 
+@@ -45,6 +46,7 @@ pub fn adapter_fields(adapter: AdapterType) -> FsResult<Vec<ConfigField>> {
+         AdapterType::Postgres => PostgresDbConfig::get_fields(),
+         AdapterType::Redshift => RedshiftDbConfig::get_fields(),
+         AdapterType::Fabric => FabricDbConfig::get_fields(),
++        AdapterType::StarRocks => StarRocksDbConfig::get_fields(),
+         other => {
+             return Err(fs_err!(
+                 ErrorCode::InvalidConfig,
+@@ -247,6 +249,12 @@ pub fn build_profile_target(
+             let config = apply_values(&default_fabric_config(), values)?;
+             DbConfig::Fabric(Box::new(config))
+         }
++        AdapterType::StarRocks => {
++            let config = apply_values(&StarRocksDbConfig::default(), values)?;
++            DbConfig::StarRocks(Box::new(crate::starrocks_config::apply_starrocks_defaults(
++                config,
++            )))
++        }
+         other => {
+             return Err(fs_err!(
+                 ErrorCode::InvalidConfig,
+diff --git a/crates/dbt-profile-schemas/src/lib.rs b/crates/dbt-profile-schemas/src/lib.rs
+index 799f532..c92ea8c 100644
+--- a/crates/dbt-profile-schemas/src/lib.rs
++++ b/crates/dbt-profile-schemas/src/lib.rs
+@@ -9,6 +9,7 @@ pub mod postgres_config;
+ pub mod profile;
+ pub mod redshift_config;
+ pub mod snowflake_config;
++pub mod starrocks_config;
+ 
+ // Re-export the commonly used items so a single `use dbt_profile_schemas::*`
+ // gives everything the old `dbt-init::adapter_config::*` provided, plus the
+@@ -24,5 +25,6 @@ pub use fabric_config::setup_fabric_profile;
+ pub use postgres_config::setup_postgres_profile;
+ pub use redshift_config::setup_redshift_profile;
+ pub use snowflake_config::setup_snowflake_profile;
++pub use starrocks_config::setup_starrocks_profile;
+ 
+ pub use headless::{adapter_fields, apply_values, build_profile_target, supported_adapters};
+diff --git a/crates/dbt-profile-schemas/src/starrocks_config.rs b/crates/dbt-profile-schemas/src/starrocks_config.rs
+new file mode 100644
+index 0000000..b511678
+--- /dev/null
++++ b/crates/dbt-profile-schemas/src/starrocks_config.rs
+@@ -0,0 +1,312 @@
++use super::common::*;
++use dbt_common::{ErrorCode, FsResult, fs_err};
++use dbt_schemas::schemas::profiles::StarRocksDbConfig;
++use dbt_schemas::schemas::serde::StringOrInteger;
++
++impl InteractiveSetup for StarRocksDbConfig {
++    fn get_fields() -> Vec<ConfigField> {
++        vec![
++            ConfigField {
++                name: "host".to_string(),
++                field_type: FieldType::Input {
++                    default: Some("localhost".to_string()),
++                },
++                condition: FieldCondition::Always,
++                prompt: "Host (StarRocks FE hostname)".to_string(),
++                required: true,
++            },
++            ConfigField {
++                name: "port".to_string(),
++                field_type: FieldType::Input {
++                    default: Some("9030".to_string()),
++                },
++                condition: FieldCondition::Always,
++                prompt: "Port (MySQL protocol port)".to_string(),
++                required: true,
++            },
++            ConfigField {
++                name: "user".to_string(),
++                field_type: FieldType::Input {
++                    default: Some("root".to_string()),
++                },
++                condition: FieldCondition::Always,
++                prompt: "Username".to_string(),
++                required: true,
++            },
++            ConfigField {
++                name: "password".to_string(),
++                field_type: FieldType::Password,
++                condition: FieldCondition::Always,
++                prompt: "Password".to_string(),
++                required: false,
++            },
++            ConfigField {
++                name: "catalog".to_string(),
++                field_type: FieldType::Input {
++                    default: Some("default_catalog".to_string()),
++                },
++                condition: FieldCondition::Always,
++                prompt: "Catalog".to_string(),
++                required: true,
++            },
++            ConfigField {
++                name: "schema".to_string(),
++                field_type: FieldType::Input { default: None },
++                condition: FieldCondition::Always,
++                prompt: "Schema (StarRocks database for this project)".to_string(),
++                required: true,
++            },
++            ConfigField {
++                name: "ssl_verify_cert".to_string(),
++                field_type: FieldType::Confirm { default: false },
++                condition: FieldCondition::Always,
++                prompt: "Verify TLS server certificate (ssl_verify_cert)?".to_string(),
++                required: true,
++            },
++        ]
++    }
++
++    fn set_field(&mut self, field_name: &str, value: FieldValue) -> FsResult<()> {
++        match field_name {
++            "host" => {
++                if let FieldValue::String(val) = value {
++                    self.host = Some(val);
++                }
++            }
++            "port" => match value {
++                FieldValue::String(val) => {
++                    if let Ok(port) = val.parse::<i64>() {
++                        self.port = Some(StringOrInteger::Integer(port));
++                    }
++                }
++                FieldValue::Integer(val) => {
++                    self.port = Some(StringOrInteger::Integer(val));
++                }
++                _ => {}
++            },
++            "user" => {
++                if let FieldValue::String(val) = value {
++                    self.user = Some(val);
++                }
++            }
++            "password" => {
++                if let FieldValue::String(val) = value {
++                    self.password = Some(val);
++                }
++            }
++            "catalog" => {
++                if let FieldValue::String(val) = value {
++                    self.catalog = Some(val);
++                }
++            }
++            "schema" => {
++                if let FieldValue::String(val) = value {
++                    self.schema = Some(val);
++                }
++            }
++            "ssl_verify_cert" => {
++                if let FieldValue::Boolean(val) = value {
++                    self.ssl_verify_cert = Some(val);
++                }
++            }
++            _ => {
++                return Err(fs_err!(
++                    ErrorCode::InvalidArgument,
++                    "Unknown field: {}",
++                    field_name
++                ));
++            }
++        }
++        Ok(())
++    }
++
++    fn get_field(&self, field_name: &str) -> Option<FieldValue> {
++        match field_name {
++            "host" => self.host.as_ref().map(|v| FieldValue::String(v.clone())),
++            "port" => self.port.as_ref().map(|v| match v {
++                StringOrInteger::String(s) => FieldValue::String(s.clone()),
++                StringOrInteger::Integer(i) => FieldValue::Integer(*i),
++            }),
++            "user" => self.user.as_ref().map(|v| FieldValue::String(v.clone())),
++            "password" => self
++                .password
++                .as_ref()
++                .map(|v| FieldValue::String(v.clone())),
++            "catalog" => self.catalog.as_ref().map(|v| FieldValue::String(v.clone())),
++            "schema" => self.schema.as_ref().map(|v| FieldValue::String(v.clone())),
++            "ssl_verify_cert" => self.ssl_verify_cert.map(FieldValue::Boolean),
++            _ => None,
++        }
++    }
++
++    fn is_field_set(&self, field_name: &str) -> bool {
++        match field_name {
++            "host" => self.host.is_some(),
++            "port" => self.port.is_some(),
++            "user" => self.user.is_some(),
++            "password" => self.password.is_some(),
++            "catalog" => self.catalog.is_some(),
++            "schema" => self.schema.is_some(),
++            "ssl_verify_cert" => self.ssl_verify_cert.is_some(),
++            _ => false,
++        }
++    }
++}
++
++pub fn apply_starrocks_defaults(mut config: StarRocksDbConfig) -> StarRocksDbConfig {
++    if config.threads.is_none() {
++        config.threads = Some(StringOrInteger::Integer(4));
++    }
++    config
++}
++
++pub fn setup_starrocks_profile(
++    existing_config: Option<&StarRocksDbConfig>,
++) -> FsResult<Box<StarRocksDbConfig>> {
++    let default_config = StarRocksDbConfig::default();
++    let config = ConfigProcessor::process_config(existing_config.or(Some(&default_config)))?;
++    Ok(Box::new(apply_starrocks_defaults(config)))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::headless::{adapter_fields, build_profile_target, supported_adapters};
++    use dbt_adapter_core::AdapterType;
++    use dbt_schemas::schemas::profiles::DbConfig;
++    use std::collections::HashMap;
++
++    #[test]
++    fn starrocks_interactive_fields_roundtrip() {
++        let fields = StarRocksDbConfig::get_fields();
++        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
++        assert_eq!(
++            names,
++            vec![
++                "host",
++                "port",
++                "user",
++                "password",
++                "catalog",
++                "schema",
++                "ssl_verify_cert"
++            ]
++        );
++
++        let mut cfg = StarRocksDbConfig::default();
++        for name in &names {
++            assert!(!cfg.is_field_set(name));
++            assert!(cfg.get_field(name).is_none());
++        }
++        assert!(!cfg.is_field_set("unknown"));
++        assert!(cfg.get_field("unknown").is_none());
++
++        cfg.set_field("host", FieldValue::String("127.0.0.1".into()))
++            .unwrap();
++        cfg.set_field("port", FieldValue::String("9030".into()))
++            .unwrap();
++        assert_eq!(cfg.get_field("port"), Some(FieldValue::Integer(9030)));
++        cfg.set_field("port", FieldValue::String("bad".into()))
++            .unwrap();
++        assert_eq!(cfg.get_field("port"), Some(FieldValue::Integer(9030)));
++        cfg.set_field("port", FieldValue::Integer(19030)).unwrap();
++        cfg.set_field("port", FieldValue::Boolean(true)).unwrap();
++        assert_eq!(cfg.get_field("port"), Some(FieldValue::Integer(19030)));
++        cfg.port = Some(StringOrInteger::String("9031".into()));
++        assert_eq!(
++            cfg.get_field("port"),
++            Some(FieldValue::String("9031".into()))
++        );
++
++        cfg.set_field("user", FieldValue::String("root".into()))
++            .unwrap();
++        cfg.set_field("password", FieldValue::String("pw".into()))
++            .unwrap();
++        cfg.set_field("catalog", FieldValue::String("iceberg".into()))
++            .unwrap();
++        cfg.set_field("schema", FieldValue::String("analytics".into()))
++            .unwrap();
++        cfg.set_field("ssl_verify_cert", FieldValue::Boolean(true))
++            .unwrap();
++
++        // Mismatched types are ignored cleanly
++        cfg.set_field("host", FieldValue::Integer(1)).unwrap();
++        cfg.set_field("user", FieldValue::Integer(1)).unwrap();
++        cfg.set_field("password", FieldValue::Integer(1)).unwrap();
++        cfg.set_field("catalog", FieldValue::Integer(1)).unwrap();
++        cfg.set_field("schema", FieldValue::Integer(1)).unwrap();
++        cfg.set_field("ssl_verify_cert", FieldValue::Integer(1))
++            .unwrap();
++
++        for name in &names {
++            assert!(cfg.is_field_set(name));
++            assert!(cfg.get_field(name).is_some());
++        }
++        assert_eq!(
++            cfg.get_field("host"),
++            Some(FieldValue::String("127.0.0.1".into()))
++        );
++        assert_eq!(
++            cfg.get_field("user"),
++            Some(FieldValue::String("root".into()))
++        );
++        assert_eq!(
++            cfg.get_field("password"),
++            Some(FieldValue::String("pw".into()))
++        );
++        assert_eq!(
++            cfg.get_field("catalog"),
++            Some(FieldValue::String("iceberg".into()))
++        );
++        assert_eq!(
++            cfg.get_field("schema"),
++            Some(FieldValue::String("analytics".into()))
++        );
++        assert_eq!(
++            cfg.get_field("ssl_verify_cert"),
++            Some(FieldValue::Boolean(true))
++        );
++
++        assert!(
++            cfg.set_field("unknown", FieldValue::String("x".into()))
++                .is_err()
++        );
++
++        let defaulted = apply_starrocks_defaults(cfg.clone());
++        assert_eq!(defaulted.threads, Some(StringOrInteger::Integer(4)));
++        let custom_threads = apply_starrocks_defaults(StarRocksDbConfig {
++            threads: Some(StringOrInteger::Integer(8)),
++            ..cfg
++        });
++        assert_eq!(custom_threads.threads, Some(StringOrInteger::Integer(8)));
++    }
++
++    #[test]
++    fn starrocks_headless_profile_setup_works() {
++        assert!(supported_adapters().contains(&AdapterType::StarRocks));
++        assert_eq!(adapter_fields(AdapterType::StarRocks).unwrap().len(), 7);
++
++        let values = HashMap::from([
++            ("host".to_string(), FieldValue::String("sr.local".into())),
++            ("port".to_string(), FieldValue::Integer(9030)),
++            ("user".to_string(), FieldValue::String("root".into())),
++            ("password".to_string(), FieldValue::String("".into())),
++            (
++                "catalog".to_string(),
++                FieldValue::String("default_catalog".into()),
++            ),
++            ("schema".to_string(), FieldValue::String("dev_db".into())),
++            ("ssl_verify_cert".to_string(), FieldValue::Boolean(false)),
++        ]);
++        let target = build_profile_target(AdapterType::StarRocks, "dev", &values).unwrap();
++        assert_eq!(target.target, "dev");
++        let cfg = target.outputs.get("dev").unwrap();
++        assert!(matches!(cfg, DbConfig::StarRocks(_)));
++        if let DbConfig::StarRocks(cfg) = cfg {
++            assert_eq!(cfg.host.as_deref(), Some("sr.local"));
++            assert_eq!(cfg.port, Some(StringOrInteger::Integer(9030)));
++            assert_eq!(cfg.schema.as_deref(), Some("dev_db"));
++            assert_eq!(cfg.threads, Some(StringOrInteger::Integer(4)));
++        }
++    }
++}
 diff --git a/crates/dbt-schemas/src/dbt_types.rs b/crates/dbt-schemas/src/dbt_types.rs
 index dcdb0f4..e984b07 100644
 --- a/crates/dbt-schemas/src/dbt_types.rs
@@ -2335,7 +3231,7 @@ index dcdb0f4..e984b07 100644
 +    }
  }
 diff --git a/crates/dbt-schemas/src/schemas/profiles.rs b/crates/dbt-schemas/src/schemas/profiles.rs
-index df3c1fb..bca663a 100644
+index df3c1fb..3a04ac1 100644
 --- a/crates/dbt-schemas/src/schemas/profiles.rs
 +++ b/crates/dbt-schemas/src/schemas/profiles.rs
 @@ -85,7 +85,7 @@ pub enum DbConfig {
@@ -2440,7 +3336,7 @@ index df3c1fb..bca663a 100644
              DbConfig::ClickHouse(config) => config.threads = threads,
              DbConfig::LakeCompute(config) => config.threads = threads,
          }
-@@ -1361,6 +1391,55 @@ pub struct FabricDbConfig {
+@@ -1361,6 +1391,65 @@ pub struct FabricDbConfig {
      pub api_url: Option<String>, // default = "https://api.fabric.microsoft.com/v1"
  }
  
@@ -2490,13 +3386,23 @@ index df3c1fb..bca663a 100644
 +    #[serde(skip_serializing_if = "Option::is_none")]
 +    pub charset: Option<String>,
 +    #[serde(skip_serializing_if = "Option::is_none")]
++    pub is_async: Option<bool>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub async_query_timeout: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub poll_interval: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub poll_max_delay: Option<StringOrInteger>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub poll_factor: Option<f64>,
++    #[serde(skip_serializing_if = "Option::is_none")]
 +    pub threads: Option<StringOrInteger>,
 +}
 +
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, DbtSchema, Merge)]
  #[merge(strategy = merge_strategies_extend::overwrite_option)]
  #[serde(rename_all = "snake_case")]
-@@ -1622,6 +1701,7 @@ pub enum TargetContext {
+@@ -1622,6 +1711,7 @@ pub enum TargetContext {
      Spark(SparkTargetEnv),
      Fabric(FabricTargetEnv),
      Exasol(ExasolTargetEnv),
@@ -2504,7 +3410,7 @@ index df3c1fb..bca663a 100644
      ClickHouse(ClickHouseTargetEnv),
      // Add other variants as needed
  }
-@@ -1799,6 +1879,18 @@ pub struct FabricTargetEnv {
+@@ -1799,6 +1889,18 @@ pub struct FabricTargetEnv {
      // TODO: ...
  }
  
@@ -2523,7 +3429,7 @@ index df3c1fb..bca663a 100644
  #[derive(Serialize, DbtSchema)]
  #[serde(rename_all = "snake_case")]
  pub struct ExasolTargetEnv {
-@@ -2219,6 +2311,32 @@ impl TryFrom<DbConfig> for TargetContext {
+@@ -2219,6 +2321,32 @@ impl TryFrom<DbConfig> for TargetContext {
                      authentication,
                  }))
              }
@@ -2556,7 +3462,7 @@ index df3c1fb..bca663a 100644
              DbConfig::Exasol(config) => Ok(TargetContext::Exasol(ExasolTargetEnv {
                  host: config.host.clone(),
                  user: config.user.clone(),
-@@ -3065,4 +3183,41 @@ threads: 8
+@@ -3065,4 +3193,41 @@ threads: 8
          assert_eq!(config.get_database(), None);
          assert_eq!(config.get_database_or_default(), "");
      }

@@ -1,60 +1,96 @@
 {# Incremental strategy SQL and validation for the adapter. #}
 
--- funcsign: (string, struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> none
-{% macro starrocks__reject_incremental_predicates(strategy, arg_dict) -%}
-  {% if arg_dict.get('incremental_predicates') %}
-    {% do exceptions.raise_compiler_error(
-      "The '" ~ strategy ~ "' incremental strategy does not support "
-      ~ "'incremental_predicates' or 'predicates' on StarRocks."
-    ) %}
+-- funcsign: (string, struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> list[string]
+{% macro starrocks__normalize_incremental_predicates(strategy, arg_dict) -%}
+  {% set raw = arg_dict.get('incremental_predicates') %}
+  {% if raw is none %}
+    {{ return([]) }}
   {% endif %}
+  {% if raw is string %}
+    {% set items = [raw] %}
+  {% else %}
+    {% set items = raw %}
+  {% endif %}
+  {% set predicates = [] %}
+  {% for item in items %}
+    {% set trimmed = (item ~ '') | trim %}
+    {% if trimmed %}
+      {% if 'dbt_internal_dest' in (trimmed | lower) %}
+        {% do exceptions.raise_compiler_error(
+          "The '" ~ strategy ~ "' incremental strategy on StarRocks cannot evaluate "
+          ~ "'DBT_INTERNAL_DEST' in incremental_predicates because StarRocks has no SQL MERGE statement. "
+          ~ "Filter source rows using bare column names or 'DBT_INTERNAL_SOURCE'."
+        ) %}
+      {% endif %}
+      {% do predicates.append(trimmed) %}
+    {% endif %}
+  {% endfor %}
+  {{ return(predicates) }}
 {%- endmacro %}
 
--- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
+-- funcsign: (relation, relation, list[base_column], list[string]) -> string
+{% macro starrocks__get_filtered_insert_into_sql(target_relation, temp_relation, dest_columns, predicates) -%}
+  {% set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute='name')) %}
+  insert into {{ target_relation }} ({{ dest_cols_csv }})
+  (
+    select {{ dest_cols_csv }}
+    from {{ temp_relation }} as DBT_INTERNAL_SOURCE
+    {% if predicates %}
+    where
+      {% for predicate in predicates -%}
+        ({{ predicate }}){% if not loop.last %} and {% endif %}
+      {%- endfor %}
+    {% endif %}
+  )
+{%- endmacro %}
+
+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 {% macro starrocks__get_incremental_append_sql(arg_dict) -%}
-  {% do starrocks__reject_incremental_predicates('append', arg_dict) %}
-  {% do return(get_insert_into_sql(
-    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns']
+  {% set predicates = starrocks__normalize_incremental_predicates('append', arg_dict) %}
+  {% do return(starrocks__get_filtered_insert_into_sql(
+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], predicates
   )) %}
 {%- endmacro %}
 
--- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 {% macro starrocks__get_incremental_merge_sql(arg_dict) -%}
   {# The server has no MERGE. INSERT into a PRIMARY KEY table is an upsert. #}
-  {% do starrocks__reject_incremental_predicates('merge', arg_dict) %}
-  {% do return(get_insert_into_sql(
-    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns']
+  {% set predicates = starrocks__normalize_incremental_predicates('merge', arg_dict) %}
+  {% do return(starrocks__get_filtered_insert_into_sql(
+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], predicates
   )) %}
 {%- endmacro %}
 
--- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 {% macro starrocks__get_incremental_default_sql(arg_dict) -%}
-  {% do starrocks__reject_incremental_predicates('default', arg_dict) %}
-  {% do return(starrocks__get_incremental_append_sql(arg_dict)) %}
-{%- endmacro %}
-
--- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
-{% macro starrocks__get_incremental_insert_overwrite_sql(arg_dict) -%}
-  {% do starrocks__reject_incremental_predicates('insert_overwrite', arg_dict) %}
-  {% do return(starrocks__get_overwrite_sql(
-    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], false
+  {% set predicates = starrocks__normalize_incremental_predicates('default', arg_dict) %}
+  {% do return(starrocks__get_filtered_insert_into_sql(
+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], predicates
   )) %}
 {%- endmacro %}
 
--- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
+{% macro starrocks__get_incremental_insert_overwrite_sql(arg_dict) -%}
+  {% set predicates = starrocks__normalize_incremental_predicates('insert_overwrite', arg_dict) %}
+  {% do return(starrocks__get_overwrite_sql(
+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], false, predicates
+  )) %}
+{%- endmacro %}
+
+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 {% macro starrocks__get_incremental_dynamic_overwrite_sql(arg_dict) -%}
-  {% do starrocks__reject_incremental_predicates('dynamic_overwrite', arg_dict) %}
+  {% set predicates = starrocks__normalize_incremental_predicates('dynamic_overwrite', arg_dict) %}
   {% if adapter.is_before_version('3.4.0') %}
     {% do exceptions.raise_compiler_error(
       '[dynamic_overwrite] is only available from server 3.4.0 onwards'
     ) %}
   {% endif %}
   {% do return(starrocks__get_overwrite_sql(
-    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], true
+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], true, predicates
   )) %}
 {%- endmacro %}
 
--- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 {% macro starrocks__get_incremental_microbatch_sql(arg_dict) -%}
   {% if config.get('microbatch_use_dynamic_overwrite', false) %}
     {% do return(starrocks__get_incremental_dynamic_overwrite_sql(arg_dict)) %}
@@ -62,14 +98,20 @@
   {% do return(starrocks__get_incremental_insert_overwrite_sql(arg_dict)) %}
 {%- endmacro %}
 
--- funcsign: (relation, relation, list[base_column], bool) -> string
-{% macro starrocks__get_overwrite_sql(target_relation, temp_relation, dest_columns, is_dynamic_overwrite) -%}
+-- funcsign: (relation, relation, list[base_column], bool, optional[list[string]]) -> string
+{% macro starrocks__get_overwrite_sql(target_relation, temp_relation, dest_columns, is_dynamic_overwrite, predicates=[]) -%}
   {% set overwrite_type = 'TRUE' if is_dynamic_overwrite else 'FALSE' %}
   {% set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute='name')) %}
   insert /*+SET_VAR(dynamic_overwrite = {{ overwrite_type }})*/ overwrite {{ target_relation }} ({{ dest_cols_csv }})
   (
     select {{ dest_cols_csv }}
-    from {{ temp_relation }}
+    from {{ temp_relation }} as DBT_INTERNAL_SOURCE
+    {% if predicates %}
+    where
+      {% for predicate in predicates -%}
+        ({{ predicate }}){% if not loop.last %} and {% endif %}
+      {%- endfor %}
+    {% endif %}
   )
 {%- endmacro %}
 
@@ -121,7 +163,7 @@
       ~ "table_type='PRIMARY' with 'keys', or an enforced contract with a primary_key constraint."
     ) %}
   {% endif %}
-  {% for key in ['merge_update_columns', 'merge_exclude_columns', 'incremental_predicates', 'predicates'] %}
+  {% for key in ['merge_update_columns', 'merge_exclude_columns'] %}
     {% if model_config.get(key) %}
       {% do exceptions.raise_compiler_error(
         "The 'merge' incremental strategy does not support '" ~ key ~ "' on StarRocks. "

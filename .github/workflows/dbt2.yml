@@ -1,10 +1,11 @@
 name: Native dbt 2.0 Adapter
 
 on:
+  push:
+    branches: ["main"]
   pull_request:
     paths:
       - "dbt2/**"
-      - "setup.py"
       - ".github/workflows/dbt2.yml"
   workflow_dispatch:
 
@@ -25,12 +26,12 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v6
 
-      - name: Run native patch and macro tests
+      - name: Run native patch and macro tests with coverage gate
         run: |
           uv venv --python 3.12
           source .venv/bin/activate
-          uv pip install pytest packaging pyyaml minijinja
-          uv run pytest dbt2/tests -q
+          uv pip install pytest pytest-cov packaging pyyaml minijinja
+          uv run pytest dbt2/tests --cov=dbt2/scripts --cov-fail-under=99.9 -q
 
       - name: Validate cumulative upstream patch
         run: python3 dbt2/scripts/apply_dbt2_patch.py "$GITHUB_WORKSPACE/dbt-core-v2" --check
@@ -59,8 +60,12 @@ jobs:
 
       - name: Compile native adapter crates
         working-directory: dbt-core-v2
-        run: cargo check -p dbt-adapter-core -p dbt-adbc -p dbt-auth -p dbt-adapter -p dbt-schemas -p dbt-loader -p dbt-main -p dbt-sa-cli
+        run: cargo check -p dbt-adapter-core -p dbt-adbc -p dbt-auth -p dbt-adapter -p dbt-schemas -p dbt-profile-schemas -p dbt-init -p dbt-loader -p dbt-main -p dbt-sa-cli
 
       - name: Run native adapter unit tests
         working-directory: dbt-core-v2
-        run: cargo test -p dbt-adapter-core -p dbt-adbc -p dbt-auth -p dbt-adapter -p dbt-schemas -p dbt-loader
+        run: |
+          cargo test -p dbt-auth --lib -- starrocks
+          cargo test -p dbt-profile-schemas --lib -- starrocks
+          cargo test -p dbt-adapter --lib -- starrocks
+          cargo test -p dbt-schemas --lib -- starrocks

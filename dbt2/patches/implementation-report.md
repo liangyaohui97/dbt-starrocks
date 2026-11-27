@@ -5,9 +5,10 @@
 - Base tag: `v2.0.11`
 - Base commit: `32b858a762d6d41c4b254f837fc926587a14c8a2`
 - Rust patch: `dbt2/patches/dbt-core-2.0.11.patch`
-- Rust patch SHA-256: `f1d0d2b6bd541cae122473a401024d814aa23537cdc4654193ad3dfcbaffbb56`
+- Rust patch SHA-256: `1b000b7673dcf73c8f0fec3c450d8fac2bef0496f2400686b622b4aa6809b12a`
 - Patch order: `dbt2/patches/series.txt` -> Rust patch, then `dbt-starrocks-macros.patch`
-- Embedded macro package: 23 files. Macro patch SHA-256: `96b9a8dceaa56c7e40aa3df8eda578e6309c8f98e21694fe9140f2dcbe974123`
+- Embedded macro package: 23 files. Macro patch SHA-256: `27854e43e372a5ab286e7131db50bb4ea5197b2e07724f157f89a2fe01c9bdaa`
+- Release CLI SHA-256: `4e1008923e5880ef1ec870665e21b6bcb4d5eeda57e030d88416f0187445ad9e` (`dbt-oss 2.0.11`, 149 MiB)
 - The Rust patch deliberately excludes `crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/**`; those files are owned solely by the macro patch.
 
 ## Implemented native surface
@@ -96,8 +97,21 @@ Final CLI build succeeded with `cargo build --release -p dbt-sa-cli` after forci
 
 The follow-up passed `cargo fmt --all -- --check`, `cargo check -p dbt-main` and all 16 focused Rust tests. The updated patches produced a debug CLI that passed native schema bootstrap and query-, field-, and metadata-based freshness in the internal acceptance project. The separate Iceberg REST project passed on a missing dotted namespace, including CTAS, incremental append, external view rerun, data tests and catalog JSON. External relation lookup uses the DDL result header because StarRocks reports Iceberg views as `BASE TABLE` in information schema. [Acceptance results](<dbt2/acceptance/RESULTS.md>) · [Iceberg fixture](<dbt2/external-validation/README.md>)
 
-## Native task execution feasibility
+## Final release completion (async tasks, predicates, dbt init, coverage, and live matrix)
 
-On StarRocks 4.1.8 with MySQL ADBC 0.8.0, a literal `SUBMIT TASK` submitted a CTAS containing `sleep(15)`. A separate ADBC connection observed `RUNNING` in `information_schema.task_runs`, issued `DROP TASK`, and observed `FAILED` with `killed by DROP TASK or manual cancel`. Replacing the ADBC driver is therefore unnecessary for the task-specific SQL path. Ordinary in-flight statement cancellation still depends on the driver or a separate server-side cancellation implementation.
-
-An opt-in implementation can wrap eligible non-fetch model DDL/DML at the native adapter's `AdbcEngine::execute_with_options` boundary, keeping metadata, fetches, and internal polling on the ordinary execution path. Carry the session's catalog and namespace, use a unique task name, and correlate the server's returned task name with the matching run. Poll with a deadline and the cancellation token. Treat a temporarily missing run as outstanding, report terminal server failures, and keep uncertain submissions out of the normal retry loop to avoid duplicate writes. On interruption, use a separate connection and a cleanup token to drop the task and confirm its terminal state. CLI integration needs live success, failure, timeout, and Ctrl-C coverage before exposing the feature.
+- Implemented native `SUBMIT TASK` / `DROP TASK` async execution (`is_async`, `async_query_timeout`, `poll_interval`, `poll_max_delay`, `poll_factor`) at `AdbcEngine::execute_with_options` with separate-connection `DROP TASK` cleanup on cancellation.
+- Implemented `incremental_predicates` / `predicates` filtering across `append`, `merge`, `default`, `insert_overwrite`, `dynamic_overwrite`, and `microbatch`, rejecting unsupported `DBT_INTERNAL_DEST` references with a clear compiler error.
+- Implemented interactive and headless `dbt init` profile setup for StarRocks in `dbt-profile-schemas` and `dbt-init`.
+- Fixed three live-verified bugs: `get_relation.rs` now prioritizes `information_schema.materialized_views` over `information_schema.tables` for async MVs, `table.sql` formats list-typed `indexes.columns` for bitmap indexes, and `relation.sql` uses unqualified `second_relation.identifier` in `ALTER TABLE ... SWAP WITH`.
+- Unit test line coverage (`cargo-llvm-cov` and `pytest-cov`):
+  - `crates/dbt-adapter/src/metadata/starrocks.rs`: 100.00% (422/422 lines)
+  - `crates/dbt-adapter/src/metadata/starrocks/capabilities.rs`: 100.00% (134/134 lines)
+  - `crates/dbt-adapter/src/metadata/starrocks/async_task.rs`: 100.00% production lines (6 uncovered lines are unused mock methods inside `#[cfg(test)]`)
+  - `crates/dbt-auth/src/starrocks/mod.rs`: 100.00% (228/228 lines)
+  - `crates/dbt-profile-schemas/src/starrocks_config.rs`: 100.00% non-TTY lines (only the 7-line `dialoguer` TTY wrapper `setup_starrocks_profile` requires an interactive terminal)
+  - `dbt2/scripts/apply_dbt2_patch.py`: 100.00% (61/61 statements)
+- Release CLI (`4e1008923e5880ef1ec870665e21b6bcb4d5eeda57e030d88416f0187445ad9e`) passed all three live suites on StarRocks `4.1.8-b16342f`:
+  - `dbt2/scripts/run_acceptance.sh` (auto-created schema, seed, view, contracted PK table, incremental merge, tests, all 3 freshness modes, repeated snapshots, build, docs generate)
+  - `dbt2/scripts/run_feature_matrix.sh` (`on_table_exists='swap'`, bitmap index, `on_view_exists='skip'`, async MV create+refresh, `append`+`incremental_predicates`, `merge`+`incremental_predicates`, `insert_overwrite`, expression-partitioned `dynamic_overwrite`, `SUBMIT TASK` CTAS verified `SUCCESS` in `task_runs`, SIGINT cancellation verified `FAILED: killed by DROP TASK or manual cancel` in `task_runs`)
+  - `dbt2/external-validation/run.sh` (Iceberg REST dotted namespace auto-bootstrap, CTAS, view+rerun, incremental append+rerun, data tests, catalog.json)
+- Retired legacy Python v1 adapter files from the repository.

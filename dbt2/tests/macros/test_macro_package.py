@@ -183,7 +183,7 @@ def test_external_catalog_relations_are_fully_qualified():
     relation_sql = contents[PACKAGE_ROOT / "macros/adapters/relation.sql"]
     assert "create table {{ relation }}" in table_sql
     assert "relation.include(database=False)" not in table_sql
-    assert "swap with {{ second_relation }}" in relation_sql
+    assert "swap with `{{ second_relation.identifier }}`" in relation_sql
 
 
 def test_complex_column_introspection_has_no_python_relation_dependency():
@@ -222,12 +222,13 @@ def test_funcsigns_reject_bare_struct_types():
     assert not offenders, "Bare struct types are invalid in dbt Core v2 funcsigns:\n" + "\n".join(offenders)
 
 
-def test_incremental_strategies_reject_unsupported_predicates():
+def test_incremental_strategies_apply_and_validate_predicates():
     contents = _contents()
     strategy_sql = contents[
         PACKAGE_ROOT / "macros/materializations/models/incremental_strategy.sql"
     ]
     assert "arg_dict.get('incremental_predicates')" in strategy_sql
+    assert "dbt_internal_dest" in strategy_sql
     for strategy in (
         "append",
         "merge",
@@ -235,8 +236,8 @@ def test_incremental_strategies_reject_unsupported_predicates():
         "insert_overwrite",
         "dynamic_overwrite",
     ):
-        expected = "starrocks__reject_incremental_predicates('" + strategy + "', arg_dict)"
-        assert expected in strategy_sql, f"{strategy} must reject unsupported predicates"
+        expected = "starrocks__normalize_incremental_predicates('" + strategy + "', arg_dict)"
+        assert expected in strategy_sql, f"{strategy} must normalize and validate predicates"
 
 
 

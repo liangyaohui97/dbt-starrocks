@@ -95,7 +95,8 @@
   create table {{ relation }}
   {% if indexes | length > 0 %} (
     {% for index in indexes %}
-      {% set columns = index.get('columns') %}
+      {% set raw_cols = index.get('columns') %}
+      {% set columns = (raw_cols | join(', ')) if (raw_cols is sequence and raw_cols is not string) else raw_cols %}
       index idx_{{ columns | replace(' ', '') | replace(',', '_') }} ({{ columns }}) using bitmap{{ ',' if not loop.last }}
     {% endfor %}
   ) {% endif %}

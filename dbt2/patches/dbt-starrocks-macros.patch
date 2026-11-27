@@ -1,3 +1,6 @@
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/dbt_project.yml b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/dbt_project.yml
+new file mode 100644
+index 0000000..f70ddce
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/dbt_project.yml
 @@ -0,0 +1,19 @@
@@ -20,6 +23,9 @@
 +config-version: 2
 +
 +macro-paths: ["macros"]
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/columns.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/columns.sql
+new file mode 100644
+index 0000000..8f7adcb
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/columns.sql
 @@ -0,0 +1,54 @@
@@ -77,6 +83,9 @@
 +  {% endfor %}
 +  {{ return(columns) }}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/freshness.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/freshness.sql
+new file mode 100644
+index 0000000..715475e
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/freshness.sql
 @@ -0,0 +1,20 @@
@@ -100,6 +109,9 @@
 +{% macro starrocks__current_timestamp() -%}
 +  current_timestamp()
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/metadata.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/metadata.sql
+new file mode 100644
+index 0000000..7b76f96
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/metadata.sql
 @@ -0,0 +1,183 @@
@@ -286,6 +298,9 @@
 +  {% endif %}
 +  {{ return('information_schema') }}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation.sql
+new file mode 100644
+index 0000000..8070b30
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation.sql
 @@ -0,0 +1,55 @@
@@ -332,7 +347,7 @@
 +-- funcsign: (relation, relation) -> string
 +{% macro starrocks__exchange_relation(first_relation, second_relation) -%}
 +  {% call statement('exchange_relation') %}
-+    alter table {{ first_relation }} swap with {{ second_relation }};
++    alter table {{ first_relation }} swap with `{{ second_relation.identifier }}`;
 +  {% endcall %}
 +{%- endmacro %}
 +
@@ -344,6 +359,9 @@
 +    drop {{ relation.type }} if exists {{ relation }};
 +  {% endif %}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation_helpers.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation_helpers.sql
+new file mode 100644
+index 0000000..75e11ae
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/relation_helpers.sql
 @@ -0,0 +1,175 @@
@@ -522,6 +540,9 @@
 +    )
 +  {% endif %}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/schema.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/schema.sql
+new file mode 100644
+index 0000000..d26004e
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/adapters/schema.sql
 @@ -0,0 +1,22 @@
@@ -547,6 +568,9 @@
 +    drop schema if exists {{ relation.without_identifier() }}
 +  {% endcall %}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/get_custom_name/get_custom_database.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/get_custom_name/get_custom_database.sql
+new file mode 100644
+index 0000000..57fb6c7
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/get_custom_name/get_custom_database.sql
 @@ -0,0 +1,21 @@
@@ -571,6 +595,9 @@
 +  {% set catalog = node.config.get('catalog') if node is not none and node.config is defined else none %}
 +  {{ return(starrocks__external_catalog(catalog or target.catalog)) }}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental.sql
+new file mode 100644
+index 0000000..0b430ac
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental.sql
 @@ -0,0 +1,93 @@
@@ -667,66 +694,105 @@
 +  {{ run_hooks(post_hooks, inside_transaction=False) }}
 +  {{ return({'relations': [target_relation]}) }}
 +{% endmaterialization %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental_strategy.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental_strategy.sql
+new file mode 100644
+index 0000000..8a1235c
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/incremental_strategy.sql
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,235 @@
 +{# Incremental strategy SQL and validation for the adapter. #}
 +
-+-- funcsign: (string, struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> none
-+{% macro starrocks__reject_incremental_predicates(strategy, arg_dict) -%}
-+  {% if arg_dict.get('incremental_predicates') %}
-+    {% do exceptions.raise_compiler_error(
-+      "The '" ~ strategy ~ "' incremental strategy does not support "
-+      ~ "'incremental_predicates' or 'predicates' on StarRocks."
-+    ) %}
++-- funcsign: (string, struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> list[string]
++{% macro starrocks__normalize_incremental_predicates(strategy, arg_dict) -%}
++  {% set raw = arg_dict.get('incremental_predicates') %}
++  {% if raw is none %}
++    {{ return([]) }}
 +  {% endif %}
++  {% if raw is string %}
++    {% set items = [raw] %}
++  {% else %}
++    {% set items = raw %}
++  {% endif %}
++  {% set predicates = [] %}
++  {% for item in items %}
++    {% set trimmed = (item ~ '') | trim %}
++    {% if trimmed %}
++      {% if 'dbt_internal_dest' in (trimmed | lower) %}
++        {% do exceptions.raise_compiler_error(
++          "The '" ~ strategy ~ "' incremental strategy on StarRocks cannot evaluate "
++          ~ "'DBT_INTERNAL_DEST' in incremental_predicates because StarRocks has no SQL MERGE statement. "
++          ~ "Filter source rows using bare column names or 'DBT_INTERNAL_SOURCE'."
++        ) %}
++      {% endif %}
++      {% do predicates.append(trimmed) %}
++    {% endif %}
++  {% endfor %}
++  {{ return(predicates) }}
 +{%- endmacro %}
 +
-+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++-- funcsign: (relation, relation, list[base_column], list[string]) -> string
++{% macro starrocks__get_filtered_insert_into_sql(target_relation, temp_relation, dest_columns, predicates) -%}
++  {% set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute='name')) %}
++  insert into {{ target_relation }} ({{ dest_cols_csv }})
++  (
++    select {{ dest_cols_csv }}
++    from {{ temp_relation }} as DBT_INTERNAL_SOURCE
++    {% if predicates %}
++    where
++      {% for predicate in predicates -%}
++        ({{ predicate }}){% if not loop.last %} and {% endif %}
++      {%- endfor %}
++    {% endif %}
++  )
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 +{% macro starrocks__get_incremental_append_sql(arg_dict) -%}
-+  {% do starrocks__reject_incremental_predicates('append', arg_dict) %}
-+  {% do return(get_insert_into_sql(
-+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns']
++  {% set predicates = starrocks__normalize_incremental_predicates('append', arg_dict) %}
++  {% do return(starrocks__get_filtered_insert_into_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], predicates
 +  )) %}
 +{%- endmacro %}
 +
-+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 +{% macro starrocks__get_incremental_merge_sql(arg_dict) -%}
 +  {# The server has no MERGE. INSERT into a PRIMARY KEY table is an upsert. #}
-+  {% do starrocks__reject_incremental_predicates('merge', arg_dict) %}
-+  {% do return(get_insert_into_sql(
-+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns']
++  {% set predicates = starrocks__normalize_incremental_predicates('merge', arg_dict) %}
++  {% do return(starrocks__get_filtered_insert_into_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], predicates
 +  )) %}
 +{%- endmacro %}
 +
-+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 +{% macro starrocks__get_incremental_default_sql(arg_dict) -%}
-+  {% do starrocks__reject_incremental_predicates('default', arg_dict) %}
-+  {% do return(starrocks__get_incremental_append_sql(arg_dict)) %}
-+{%- endmacro %}
-+
-+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
-+{% macro starrocks__get_incremental_insert_overwrite_sql(arg_dict) -%}
-+  {% do starrocks__reject_incremental_predicates('insert_overwrite', arg_dict) %}
-+  {% do return(starrocks__get_overwrite_sql(
-+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], false
++  {% set predicates = starrocks__normalize_incremental_predicates('default', arg_dict) %}
++  {% do return(starrocks__get_filtered_insert_into_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], predicates
 +  )) %}
 +{%- endmacro %}
 +
-+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
++{% macro starrocks__get_incremental_insert_overwrite_sql(arg_dict) -%}
++  {% set predicates = starrocks__normalize_incremental_predicates('insert_overwrite', arg_dict) %}
++  {% do return(starrocks__get_overwrite_sql(
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], false, predicates
++  )) %}
++{%- endmacro %}
++
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 +{% macro starrocks__get_incremental_dynamic_overwrite_sql(arg_dict) -%}
-+  {% do starrocks__reject_incremental_predicates('dynamic_overwrite', arg_dict) %}
++  {% set predicates = starrocks__normalize_incremental_predicates('dynamic_overwrite', arg_dict) %}
 +  {% if adapter.is_before_version('3.4.0') %}
 +    {% do exceptions.raise_compiler_error(
 +      '[dynamic_overwrite] is only available from server 3.4.0 onwards'
 +    ) %}
 +  {% endif %}
 +  {% do return(starrocks__get_overwrite_sql(
-+    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], true
++    arg_dict['target_relation'], arg_dict['temp_relation'], arg_dict['dest_columns'], true, predicates
 +  )) %}
 +{%- endmacro %}
 +
-+-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[string]}) -> string
++-- funcsign: (struct{target_relation: relation, temp_relation: relation, unique_key: optional[list[string]], dest_columns: list[base_column], incremental_predicates: optional[any]}) -> string
 +{% macro starrocks__get_incremental_microbatch_sql(arg_dict) -%}
 +  {% if config.get('microbatch_use_dynamic_overwrite', false) %}
 +    {% do return(starrocks__get_incremental_dynamic_overwrite_sql(arg_dict)) %}
@@ -734,14 +800,20 @@
 +  {% do return(starrocks__get_incremental_insert_overwrite_sql(arg_dict)) %}
 +{%- endmacro %}
 +
-+-- funcsign: (relation, relation, list[base_column], bool) -> string
-+{% macro starrocks__get_overwrite_sql(target_relation, temp_relation, dest_columns, is_dynamic_overwrite) -%}
++-- funcsign: (relation, relation, list[base_column], bool, optional[list[string]]) -> string
++{% macro starrocks__get_overwrite_sql(target_relation, temp_relation, dest_columns, is_dynamic_overwrite, predicates=[]) -%}
 +  {% set overwrite_type = 'TRUE' if is_dynamic_overwrite else 'FALSE' %}
 +  {% set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute='name')) %}
 +  insert /*+SET_VAR(dynamic_overwrite = {{ overwrite_type }})*/ overwrite {{ target_relation }} ({{ dest_cols_csv }})
 +  (
 +    select {{ dest_cols_csv }}
-+    from {{ temp_relation }}
++    from {{ temp_relation }} as DBT_INTERNAL_SOURCE
++    {% if predicates %}
++    where
++      {% for predicate in predicates -%}
++        ({{ predicate }}){% if not loop.last %} and {% endif %}
++      {%- endfor %}
++    {% endif %}
 +  )
 +{%- endmacro %}
 +
@@ -793,7 +865,7 @@
 +      ~ "table_type='PRIMARY' with 'keys', or an enforced contract with a primary_key constraint."
 +    ) %}
 +  {% endif %}
-+  {% for key in ['merge_update_columns', 'merge_exclude_columns', 'incremental_predicates', 'predicates'] %}
++  {% for key in ['merge_update_columns', 'merge_exclude_columns'] %}
 +    {% if model_config.get(key) %}
 +      {% do exceptions.raise_compiler_error(
 +        "The 'merge' incremental strategy does not support '" ~ key ~ "' on StarRocks. "
@@ -863,6 +935,9 @@
 +    ) %}
 +  {% endif %}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/materialized_view.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/materialized_view.sql
+new file mode 100644
+index 0000000..f101923
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/materialized_view.sql
 @@ -0,0 +1,100 @@
@@ -966,9 +1041,12 @@
 +  {{ run_hooks(post_hooks, inside_transaction=false) }}
 +  {{ return({'relations': [target_relation]}) }}
 +{% endmaterialization %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/table.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/table.sql
+new file mode 100644
+index 0000000..474a4bc
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/table.sql
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,114 @@
 +{# StarRocks table materialization for dbt Core v2. #}
 +
 +{% materialization table, adapter='starrocks' %}
@@ -1066,7 +1144,8 @@
 +  create table {{ relation }}
 +  {% if indexes | length > 0 %} (
 +    {% for index in indexes %}
-+      {% set columns = index.get('columns') %}
++      {% set raw_cols = index.get('columns') %}
++      {% set columns = (raw_cols | join(', ')) if (raw_cols is sequence and raw_cols is not string) else raw_cols %}
 +      index idx_{{ columns | replace(' ', '') | replace(',', '_') }} ({{ columns }}) using bitmap{{ ',' if not loop.last }}
 +    {% endfor %}
 +  ) {% endif %}
@@ -1082,6 +1161,9 @@
 +  {% endif %}
 +  as {{ sql }}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/view.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/view.sql
+new file mode 100644
+index 0000000..7935e1a
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/models/view.sql
 @@ -0,0 +1,114 @@
@@ -1199,6 +1281,9 @@
 +  {{ run_hooks(post_hooks, inside_transaction=False) }}
 +  {{ return({'relations': [target_relation]}) }}
 +{% endmaterialization %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/seeds.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/seeds.sql
+new file mode 100644
+index 0000000..5f0bad5
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/seeds.sql
 @@ -0,0 +1,102 @@
@@ -1304,6 +1389,9 @@
 +    | replace('\x1a', '\\Z')
 +  -}}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot.sql
+new file mode 100644
+index 0000000..6f54483
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot.sql
 @@ -0,0 +1,187 @@
@@ -1494,6 +1582,9 @@
 +  {{ run_hooks(post_hooks, inside_transaction=false) }}
 +  {{ return({'relations': [target_relation]}) }}
 +{% endmaterialization %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot_merge.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot_merge.sql
+new file mode 100644
+index 0000000..312f98e
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/snapshot_merge.sql
 @@ -0,0 +1,8 @@
@@ -1505,6 +1596,9 @@
 +  {{ starrocks__snapshot_merge_sql_update(target, source, insert_cols) }};
 +  {{ starrocks__snapshot_merge_sql_insert(target, source, insert_cols) }};
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/strategies.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/strategies.sql
+new file mode 100644
+index 0000000..13ef151
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/snapshot/strategies.sql
 @@ -0,0 +1,7 @@
@@ -1515,12 +1609,18 @@
 +{% macro starrocks__snapshot_hash_arguments(args) -%}
 +  md5(concat_ws('|', {% for arg in args %}coalesce(cast({{ arg }} as char), ''){{ ',' if not loop.last }}{% endfor %}))
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/table.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/table.sql
+new file mode 100644
+index 0000000..dde985b
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/materializations/table.sql
 @@ -0,0 +1,3 @@
 +{# The adapter table materialization lives in models/table.sql. This file is
 +   intentionally empty so older include-path layouts do not register a second
 +   table materialization for adapter='starrocks'. #}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/catalog.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/catalog.sql
+new file mode 100644
+index 0000000..79e706a
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/catalog.sql
 @@ -0,0 +1,21 @@
@@ -1545,6 +1645,9 @@
 +  {% endif %}
 +  {{ return(none) }}
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/concat.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/concat.sql
+new file mode 100644
+index 0000000..a5ebb63
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/concat.sql
 @@ -0,0 +1,4 @@
@@ -1552,6 +1655,9 @@
 +{% macro starrocks__concat(fields) -%}
 +    concat({{ fields|join(', ') }})
 +{%- endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/data_types.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/data_types.sql
+new file mode 100644
+index 0000000..44d12c8
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/data_types.sql
 @@ -0,0 +1,23 @@
@@ -1578,6 +1684,9 @@
 +
 +-- funcsign: () -> string
 +{% macro starrocks__type_boolean() %}{{ return(api.Column.translate_type('boolean')) }}{% endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/dateadd.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/dateadd.sql
+new file mode 100644
+index 0000000..80c40a6
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/dateadd.sql
 @@ -0,0 +1,9 @@
@@ -1590,6 +1699,9 @@
 +        )
 +
 +{% endmacro %}
+diff --git a/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/datediff.sql b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/datediff.sql
+new file mode 100644
+index 0000000..1577bb5
 --- /dev/null
 +++ b/crates/dbt-loader/src/dbt_macro_assets/dbt-starrocks/macros/utils/datediff.sql
 @@ -0,0 +1,10 @@

@@ -41,7 +41,7 @@
 -- funcsign: (relation, relation) -> string
 {% macro starrocks__exchange_relation(first_relation, second_relation) -%}
   {% call statement('exchange_relation') %}
-    alter table {{ first_relation }} swap with {{ second_relation }};
+    alter table {{ first_relation }} swap with `{{ second_relation.identifier }}`;
   {% endcall %}
 {%- endmacro %}
 
